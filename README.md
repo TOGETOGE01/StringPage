@@ -4,7 +4,7 @@
 
 An Android Guitar Pro score reader, practice player, and touch editor for phones and tablets.
 
-当前源码版本：**1.39.5** · 最低系统：**Android 8.0 / API 26** · 项目代码：[MIT](LICENSE)
+当前源码版本：**1.39.6** · 最低系统：**Android 8.0 / API 26** · 项目代码：[MIT](LICENSE)
 
 1.39.4 改进扫描六线谱的品位、节奏和小节线识别，支持更多揉弦、滑出和人工泛音标记。[查看更新说明](docs/RELEASE_1.39.4.md)
 
@@ -28,11 +28,11 @@ An Android Guitar Pro score reader, practice player, and touch editor for phones
 
 ## 下载与安装
 
-**[直接下载 StringPage 1.39.5 APK](https://github.com/TOGETOGE01/StringPage/releases/download/v1.39.5/StringPage-1.39.5.apk)** · [发布附件](https://github.com/TOGETOGE01/StringPage/releases/tag/v1.39.5) · [所有版本](https://github.com/TOGETOGE01/StringPage/releases)
+**[直接下载 StringPage 1.39.6 APK](https://github.com/TOGETOGE01/StringPage/releases/download/v1.39.6/StringPage-1.39.6.apk)** · [发布附件](https://github.com/TOGETOGE01/StringPage/releases/tag/v1.39.6) · [所有版本](https://github.com/TOGETOGE01/StringPage/releases)
 
 下载 `.apk` 文件到安卓设备安装，最低 Android 8.0。该安装包包含 ARM64、ARMv7、x86 和 x86_64，沿用项目发布签名。Release 页面中的 `Source code` 是源码压缩包，直接安装请选 APK 附件。
 
-SHA-256 为 `f1a1c5ccf2ccc8b3f0ddf247cd42b6d7dd3a4c19eb6774a2e51baf5ab387a621`。可下载 [SHA-256 校验文件](https://github.com/TOGETOGE01/StringPage/releases/download/v1.39.5/SHA256-1.39.5.txt)。
+SHA-256 为 `ef801c1a82b6d3dd8e49eda2ad15d7d3f4a860e24348060b55c1e59c1aae336d`。可下载 [SHA-256 校验文件](https://github.com/TOGETOGE01/StringPage/releases/download/v1.39.6/SHA256-1.39.6.txt)。
 
 **[下载 Strat-Guitar 电吉他音色库（.gp7bank，52.8 MiB）](https://github.com/TOGETOGE01/StringPage/releases/download/v1.35.0/Strat-Guitar.gp7bank)** · [音色库获取与导入指南](docs/USER_GUIDE.md#音色库管理与单音试听)
 

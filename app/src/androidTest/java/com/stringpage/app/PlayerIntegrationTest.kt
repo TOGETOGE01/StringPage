@@ -3,6 +3,9 @@
 package com.stringpage.app
 
 import alphaTab.AlphaTabView
+import alphaTab.Settings
+import alphaTab.core.ecmaScript.Uint8Array
+import alphaTab.importer.ScoreLoader
 import alphaTab.midi.ProgramChangeEvent
 import alphaTab.synth.IExternalMediaSynthOutput
 import alphaTab.synth.PlayerState
@@ -219,6 +222,37 @@ class PlayerIntegrationTest {
         playPause()
         await("synthesizer progresses at the restored slow speed") { api.tickPosition > startingTick + 120 }
         playPause()
+    }
+
+    @Test fun recordingWithoutSyncPointsSeeksToTheSameRecordingTimeAtHalfSpeed() {
+        val bytes = instrument.context.assets.open("morning.gp").use { it.readBytes() }
+        val score = ScoreLoader.loadScoreFromBytes(Uint8Array(bytes.asUByteArray()), Settings())
+        for (bar in score.masterBars) bar.syncPoints = null
+        val file = File.createTempFile("unmarked-recording-", ".gp", instrument.targetContext.cacheDir)
+        try {
+            file.writeBytes(ScoreExport.guitarProBytes(score))
+            ui { activity.openUri(Uri.fromFile(file)) }
+            await("unmarked recording ready") {
+                api.score?.backingTrack?.rawAudioFile != null &&
+                    activity.findViewById<Button>(R.id.play_pause).isEnabled
+            }
+            val target = 7680.0
+            val normal = ui {
+                assertTrue(ScoreRecording.points(api.score!!).isEmpty())
+                api.tickPosition = target
+                ((api.player!!.output as IExternalMediaSynthOutput).handler as EmbeddedAudio).currentPositionMs
+            }!!
+            ui {
+                activity.changeSpeed(0.5)
+                api.tickPosition = target
+            }
+            SystemClock.sleep(350)
+            val slowed = ui {
+                ((api.player!!.output as IExternalMediaSynthOutput).handler as EmbeddedAudio).currentPositionMs
+            }!!
+            assertTrue("A two-bar seek should be around 4.8s, got $normal", normal in 4600.0..5000.0)
+            assertEquals("Practice speed must not change which part of the recording a bar seeks to", normal, slowed, 75.0)
+        } finally { file.delete() }
     }
 
     @Test fun embeddedRecordingPlaysSeeksAndPauses() {

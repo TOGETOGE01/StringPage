@@ -42,6 +42,23 @@ internal class PreparedScoreTime(file: MidiFile) {
 
     fun beatMap(sampleRate: Int) = SourceBeatMap(sampleRate, tempos.map { SourceBeatMap.Tempo(it.ms, it.bpm) })
 
+    fun unmarkedRecordingSyncPoints(duration: Double): AlphaList<BackingTrackSyncPoint> {
+        // The external player only converts between media time and speed-adjusted score time
+        // when it has sync points. Keep the default 1:1 mapping through both playable ends.
+        val endpoint = maxOf(duration, timeAt(endTick)) + 1000.0
+        val anchors = AlphaList<BackingTrackSyncPoint>()
+        for (point in listOf(at(0.0), at(tickAt(endpoint)))) {
+            anchors.push(BackingTrackSyncPoint().apply {
+                synthTick = point.tick
+                synthTime = point.ms
+                syncTime = point.ms
+                synthBpm = point.bpm
+                syncBpm = point.bpm
+            })
+        }
+        return anchors
+    }
+
     fun syncPoints(offset: Double, duration: Double): AlphaList<BackingTrackSyncPoint> {
         // Adding the tempo boundaries prevents interpolation across tempo changes.
         // Reserve a frame at the end for alphaTab's final interpolation segment.

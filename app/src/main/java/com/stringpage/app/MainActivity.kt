@@ -1696,8 +1696,15 @@ open class MainActivity : AppCompatActivity() {
     }
 
     private fun applyRecordingSync() {
-        sheet.api.updateSyncPoints()
-        val map = AlphaTabMetronomeBridge.recordingMap(sheet.api.player, embedded.backingTrackDuration)
+        val duration = embedded.backingTrackDuration
+        val timing = preparedScoreTime
+        val current = score
+        if (timing != null && current != null && duration > 0.0 && ScoreRecording.points(current).isEmpty()) {
+            sheet.api.player?.updateSyncPoints(timing.unmarkedRecordingSyncPoints(duration))
+        } else {
+            sheet.api.updateSyncPoints()
+        }
+        val map = AlphaTabMetronomeBridge.recordingMap(sheet.api.player, duration)
         recordingMetronomeMap = map
         embedded.setMetronome(practice.mediaMetronome(map), cacheDir, practice::mediaMetronomeVolume)
         updateLiveLoop()
