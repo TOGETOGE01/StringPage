@@ -60,7 +60,7 @@ open class MainActivity : AppCompatActivity() {
     private val paper get() = AppUi.canvas
     private val accent get() = AppUi.accent
     private val muted get() = AppUi.muted
-    private var theme = ReaderTheme.Clay
+    private var theme = ReaderTheme.default
     internal data class ThemeDocument(
         val score: Score, val label: String, val document: String?, val modified: Boolean, val reader: ReaderSession,
         val editSession: BasicScoreEditor.Session, val editing: Boolean, val selection: ScoreEntryPanel.Selection?,
@@ -346,7 +346,7 @@ open class MainActivity : AppCompatActivity() {
     private fun button(value: String, dark: Boolean = false, action: () -> Unit) = Button(this).apply {
         text = value; textSize = 13f; isAllCaps = false; typeface = AppUi.medium
         setTextColor(if (dark) AppUi.onAccent else ink)
-        background = AppUi.ripple(this@MainActivity, if (dark) accent else AppUi.control, 10)
+        background = if (dark) AppUi.primaryAction(this@MainActivity, 10) else AppUi.ripple(this@MainActivity, AppUi.control, 10)
         elevation = 0f; stateListAnimator = null
         minWidth = 0; minimumWidth = 0; minHeight = dp(44); minimumHeight = dp(44)
         setPadding(dp(12), 0, dp(12), 0)
@@ -374,7 +374,7 @@ open class MainActivity : AppCompatActivity() {
             }
             insets
         }
-        headerToolbar = row().apply { setBackgroundColor(AppUi.rail); setPadding(dp(22), dp(4), dp(18), dp(4)) }
+        headerToolbar = row().apply { background = AppUi.railBackground(this@MainActivity); setPadding(dp(22), dp(4), dp(18), dp(4)) }
         headerLogo = ImageView(this).apply {
             setImageDrawable(AppUi.icon(this@MainActivity, "strings", AppUi.railAccent, 22))
             background = AppUi.surface(this@MainActivity, AppUi.railSurface, 10, AppUi.railLine)
@@ -431,7 +431,8 @@ open class MainActivity : AppCompatActivity() {
         val body = row().apply { gravity = Gravity.TOP; setBackgroundColor(paper) }.also { readerBody = it }
         val workspace = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(paper) }.also { readerWorkspace = it }
         sidebar = ScrollView(this).apply {
-            id = R.id.library_panel; setBackgroundColor(AppUi.rail); isFillViewport = true; isVerticalScrollBarEnabled = false
+            id = R.id.library_panel; background = AppUi.railBackground(this@MainActivity)
+            isFillViewport = true; isVerticalScrollBarEnabled = false
         }
         val library = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(17), dp(14), dp(17), dp(20)) }
         library.addView(divider(AppUi.railLine), LinearLayout.LayoutParams(-1, dp(1)))
@@ -523,9 +524,14 @@ open class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(24), dp(16), dp(24))
         }
         welcome.addView(ImageView(this).apply {
-            setImageDrawable(AppUi.icon(this@MainActivity, "score", accent, 48))
+            if (theme == ReaderTheme.Iris) {
+                setImageResource(R.mipmap.ic_launcher)
+                setPadding(dp(14), dp(7), dp(14), dp(7))
+            } else {
+                setImageDrawable(AppUi.icon(this@MainActivity, "score", accent, 48))
+                setPadding(dp(23), dp(15), dp(23), dp(15))
+            }
             scaleType = ImageView.ScaleType.CENTER_INSIDE
-            setPadding(dp(23), dp(15), dp(23), dp(15))
             background = AppUi.surface(this@MainActivity, AppUi.selected, 24)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }, LinearLayout.LayoutParams(dp(98), dp(84)).apply { bottomMargin = dp(22) })
@@ -706,7 +712,7 @@ open class MainActivity : AppCompatActivity() {
         }
         controls.addView(restart, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(6) })
         play = button("播放", true) { togglePlayback() }.apply {
-            id = R.id.play_pause; background = AppUi.ripple(this@MainActivity, accent, 12)
+            id = R.id.play_pause; background = AppUi.primaryAction(this@MainActivity, 12)
             textSize = 14f; AppUi.iconButton(this, "play", AppUi.onAccent)
         }
         controls.addWeighted(play, 1.1f)
@@ -737,6 +743,10 @@ open class MainActivity : AppCompatActivity() {
         WindowCompat.getInsetsController(window, root).apply {
             isAppearanceLightStatusBars = false
             isAppearanceLightNavigationBars = !theme.dark
+        }
+        @Suppress("DEPRECATION")
+        if (theme == ReaderTheme.Iris && Build.VERSION.SDK_INT >= 29) {
+            window.isNavigationBarContrastEnforced = false
         }
         @Suppress("DEPRECATION")
         if (Build.VERSION.SDK_INT < 35) {
@@ -782,7 +792,7 @@ open class MainActivity : AppCompatActivity() {
         brand.visibility = if (loaded) View.GONE else View.VISIBLE
         headerLogo.visibility = if (loaded) View.GONE else View.VISIBLE
         val headerColor = if (loaded) AppUi.panel else AppUi.rail
-        headerToolbar.setBackgroundColor(headerColor)
+        headerToolbar.background = if (loaded) AppUi.readerHeader(this) else AppUi.railBackground(this)
         val toolbarHeight = dp(if (loaded || compact) 52 else 60)
         if (headerToolbar.layoutParams.height != toolbarHeight) {
             headerToolbar.layoutParams.height = toolbarHeight
@@ -923,7 +933,8 @@ open class MainActivity : AppCompatActivity() {
         }
         listOf(source,track,zoom).forEach { it.setPadding(dp(if(width<380) 8 else 12),0,dp(if(width<380) 8 else 12),0) }
         val gutter = if (fullSheet) 0 else if (wide) 16 else 6
-        scoreFrame.background = AppUi.surface(this, AppUi.score, if (wide && !fullSheet) 10 else 0, if (gutter == 0) null else AppUi.line)
+        val scoreRadius = if (!wide || fullSheet) 0 else if (theme == ReaderTheme.Iris) 18 else 10
+        scoreFrame.background = AppUi.surface(this, AppUi.score, scoreRadius, if (gutter == 0) null else AppUi.line)
         scoreFrame.elevation = if (wide && !fullSheet) dp(1).toFloat() else 0f
         transport.setPadding(dp(if (wide) 22 else 12), dp(if(compact) 1 else 3), dp(if (wide) 22 else 12), dp(if(compact) 4 else 8))
         status.layoutParams.height=dp(if(compact) 19 else 23);status.requestLayout()

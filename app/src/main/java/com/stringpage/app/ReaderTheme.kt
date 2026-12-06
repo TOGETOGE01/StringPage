@@ -9,7 +9,13 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 
-internal enum class ReaderTheme(val label: String, val style: Int, val palette: ThemePalette, val dark: Boolean = false) {
+internal enum class ReaderTheme(
+    val label: String,
+    val style: Int,
+    val palette: ThemePalette,
+    val dark: Boolean = false,
+    val gradient: ThemeGradient? = null
+) {
     Clay("暖陶", R.style.AppTheme, ThemePalette(
         ink = 0x272029, muted = 0x6c6066, canvas = 0xf1ebe5, panel = 0xfffbf6, control = 0xf5ede7,
         line = 0xe1d6d0, accent = 0xa13c2b, onAccent = 0xffffff, selected = 0xf8e3db, score = 0xffffff,
@@ -28,6 +34,12 @@ internal enum class ReaderTheme(val label: String, val style: Int, val palette: 
         rail = 0x192941, railSurface = 0x223852, railLine = 0x3e5370, railActive = 0x294566,
         railInk = 0xf0f7ff, railMuted = 0xb2c7e0, railAccent = 0xa5d2ff
     )),
+    Iris("鸢尾", R.style.AppThemeIris, ThemePalette(
+        ink = 0x212748, muted = 0x535a7c, canvas = 0xe8ecfa, panel = 0xf7f8ff, control = 0xecedfb,
+        line = 0xd3d9ef, accent = 0x2453bd, onAccent = 0xffffff, selected = 0xe3e4ff, score = 0xfdfdff,
+        rail = 0x202956, railSurface = 0x303b76, railLine = 0x505486, railActive = 0x414481,
+        railInk = 0xf7f7ff, railMuted = 0xc8cbe8, railAccent = 0xc4ccff
+    ), gradient = ThemeGradient(railEnd = 0x38265c, accentEnd = 0x6236b9)),
     Night("夜墨", R.style.AppThemeNight, ThemePalette(
         ink = 0xe6edf1, muted = 0xacbbc5, canvas = 0x161e27, panel = 0x202b35, control = 0x293743,
         line = 0x465866, accent = 0x8ce0cd, onAccent = 0x122923, selected = 0x29443f, score = 0x1a232d,
@@ -45,15 +57,18 @@ internal enum class ReaderTheme(val label: String, val style: Int, val palette: 
     }
 
     companion object {
+        val default = Iris
         private const val PREFS = "appearance"
         private const val KEY = "reader_theme"
 
         fun read(context: Context): ReaderTheme {
             val saved = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
-            return entries.firstOrNull { it.name == saved } ?: Clay
+            return entries.firstOrNull { it.name == saved } ?: default
         }
     }
 }
+
+internal data class ThemeGradient(val railEnd: Int, val accentEnd: Int)
 
 internal data class ThemePalette(
     val ink: Int,
@@ -103,9 +118,9 @@ internal fun showReaderThemes(activity: Activity, current: ReaderTheme, selected
                 ThemePalette.opaque(theme.palette.line))
             clipToOutline = true
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            addView(View(activity).apply { setBackgroundColor(ThemePalette.opaque(theme.palette.rail)) }, dp(15), -1)
+            addView(View(activity).apply { background = AppUi.railBackground(activity, theme) }, dp(15), -1)
             addView(View(activity).apply {
-                background = AppUi.surface(activity, ThemePalette.opaque(theme.palette.accent), 3)
+                background = AppUi.accentSurface(activity, 3, theme)
             }, LinearLayout.LayoutParams(dp(16), dp(9)).apply { gravity = Gravity.CENTER_VERTICAL; marginStart = dp(7) })
         }
         row.addView(swatch, dp(46), dp(34))

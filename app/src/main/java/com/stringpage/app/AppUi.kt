@@ -16,7 +16,7 @@ import android.widget.Button
 
 /** Shared native surfaces and vector icons. No external font or image assets are required. */
 object AppUi {
-    internal var theme = ReaderTheme.Clay
+    internal var theme = ReaderTheme.default
     private val colors get() = theme.palette
     val ink get() = ThemePalette.opaque(colors.ink)
     val muted get() = ThemePalette.opaque(colors.muted)
@@ -48,6 +48,24 @@ object AppUi {
         ColorStateList.valueOf(colors.accent or 0x27000000), surface(context, color, radius, border),
         surface(context, Color.WHITE, radius)
     )
+    private fun gradientSurface(context: Context, start: Int, end: Int?, radius: Int): GradientDrawable {
+        if (end == null) return surface(context, ThemePalette.opaque(start), radius)
+        return GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            intArrayOf(ThemePalette.opaque(start), ThemePalette.opaque(end))).apply {
+            cornerRadius = dp(context, radius).toFloat()
+        }
+    }
+    internal fun railBackground(context: Context, theme: ReaderTheme = this.theme) =
+        gradientSurface(context, theme.palette.rail, theme.gradient?.railEnd, 0)
+    internal fun readerHeader(context: Context) =
+        gradientSurface(context, colors.panel, colors.selected.takeIf { theme.gradient != null }, 0)
+    internal fun accentSurface(context: Context, radius: Int, theme: ReaderTheme = this.theme) =
+        gradientSurface(context, theme.palette.accent, theme.gradient?.accentEnd, radius)
+    fun primaryAction(context: Context, radius: Int): RippleDrawable {
+        val rounded = if (theme.gradient == null) radius else maxOf(radius, 15)
+        return RippleDrawable(ColorStateList.valueOf(colors.accent or 0x27000000),
+            accentSurface(context, rounded), surface(context, Color.WHITE, rounded))
+    }
     fun icon(context: Context, name: String, color: Int = ink, size: Int = 18): Drawable = LineIcon(name, color).apply {
         setBounds(0, 0, dp(context, size), dp(context, size))
     }
