@@ -21,7 +21,6 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -439,14 +438,12 @@ class PdfConvertActivity : AppCompatActivity() {
         for ((index, entry) in marks.withIndex()) {
             val (_, track, bar) = entry
             if (bar.issues.isEmpty() && bar.review.isEmpty()) continue
-            val details = (bar.issues + bar.review).joinToString(" · ")
+            val detail = (bar.issues + bar.review).first()
             val context = if (tracks.size > 1) "${track.name} · ${barLabel(bar, index)}" else barLabel(bar, index)
-            controls.addView(button("$context · ${if (bar.issues.isEmpty()) "技巧提示" else "待校对"}") {
+            controls.addView(button("$context · $detail") {
                 focused = index
                 preview?.focusBar(index)
-                AlertDialog.Builder(this).setTitle(context).setMessage(details)
-                    .setNegativeButton("修正") { _, _ -> editBar(entry) }
-                    .setPositiveButton("关闭", null).show()
+                editBar(entry)
             })
         }
     }
@@ -545,6 +542,7 @@ class PdfConvertActivity : AppCompatActivity() {
         if (busy) return
         val (index, track, bar) = entry
         val key = "$index/${bar.number}"
+        lateinit var dialog: AlertDialog
         val field = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             setTypeface(Typeface.MONOSPACE)
@@ -552,9 +550,12 @@ class PdfConvertActivity : AppCompatActivity() {
             setText(corrections[key] ?: PdfTabCorrection.format(bar.beats, track.strings))
         }
         val feedback = label("", 13f, AppUi.muted).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+        val recognized = column()
+        var showAllBeats = false
         val advanced = column().apply { visibility = View.GONE }
         var suggestedRests = emptyList<PdfTabBeat>()
-        val timingOnly = bar.issues.isNotEmpty() && bar.issues.all { isPdfMeasureLengthIssue(it, bar.meter) }
+        var batchTargets = emptyList<RhythmTarget>()
+        val timingOnly = PdfRhythmRepair.isTimingOnly(bar)
         val mustConfirm = bar.issues.any { !isPdfMeasureLengthIssue(it, bar.meter) } || bar.review.isNotEmpty() || key in confirmedCorrections
         val confirmed = CheckBox(this).apply {
             text = "已对照原谱确认指法与其他标记"
@@ -570,42 +571,72 @@ class PdfConvertActivity : AppCompatActivity() {
             catch (error: PdfConversionException) { feedback.text = error.message; return@button }
             previewReviewBar(track, bar, beats)
         }
+        val batch = button("应用到同节奏小节") { confirmRhythmTargets(entry, field, batchTargets, dialog) }
         fun updateBeatTools() {
             val beats = try { PdfTabCorrection.parseBeats(bar, track.strings, field.text.toString()) }
             catch (_: PdfConversionException) { emptyList() }
             val complete = pdfBeatsFit(beats, bar.meter)
             suggestedRests = if (timingOnly) pdfTrailingRests(beats, bar.meter) else emptyList()
+            val difference = (pdfBeatLength(beats) - bar.meter.length) * bar.meter.unit
+            val count = java.math.BigDecimal.valueOf(kotlin.math.abs(difference))
+                .setScale(2, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
             feedback.text = when {
-                beats.isEmpty() -> "请在高级文本编辑中检查指法或录入缺失的音符。"
+                beats.isEmpty() -> "未识别到完整的音符组，可在高级文本编辑中录入。"
                 complete -> "时值已填满 ${bar.meter} 小节。"
-                pdfBeatLength(beats) > bar.meter.length -> "时值超过 ${bar.meter} 小节。"
-                suggestedRests.isNotEmpty() -> "时值尚未填满 ${bar.meter} 小节。原谱末尾有休止时，可直接补齐。"
-                else -> "时值尚未填满 ${bar.meter} 小节。"
+                difference > 0 -> "时值多出 $count 拍（以 ${bar.meter.unit} 分音符为一拍）。"
+                suggestedRests.isNotEmpty() -> "还差 $count 拍。原谱末尾有休止时，可直接补齐。"
+                else -> "还差 $count 拍（以 ${bar.meter.unit} 分音符为一拍）。"
             }
             rest.visibility = if (suggestedRests.isEmpty()) View.GONE else View.VISIBLE
             duration.isEnabled = beats.isNotEmpty()
             audition.isEnabled = beats.any { it.notes.isNotEmpty() }
+            val repair = PdfRhythmRepair.from(bar, beats)
+            batchTargets = if (repair == null || key in corrections) emptyList() else track.bars.mapNotNull { candidate ->
+                if (candidate.page != bar.page || candidate.number == bar.number || "$index/${candidate.number}" in corrections) null
+                else repair.applyTo(candidate)?.let { RhythmTarget(candidate, it) }
+            }
+            batch.visibility = if (batchTargets.isEmpty()) View.GONE else View.VISIBLE
+            batch.text = "同节奏修正 · ${batchTargets.size} 个小节"
+            recognized.removeAllViews()
+            recognized.addView(label("识别结果", 14f, bold = true))
+            beats.take(if (showAllBeats) beats.size else 6).forEachIndexed { beatIndex, beat ->
+                recognized.addView(button(beatSummary(beat, track.strings, beatIndex)) { editBeatDuration(field, beatIndex) }.apply {
+                    gravity = android.view.Gravity.CENTER_VERTICAL or android.view.Gravity.START
+                    minHeight = dp(42)
+                })
+            }
+            if (beats.size > 6) recognized.addView(button(if (showAllBeats) "收起音符组" else "另有 ${beats.size - 6} 组") {
+                showAllBeats = !showAllBeats
+                updateBeatTools()
+            })
         }
         field.doAfterTextChanged { updateBeatTools() }
         val form = column().apply {
             setPadding(dp(22), 0, dp(22), 0)
-            sourceMeasure(bar)?.let { fragment ->
-                addView(ImageView(this@PdfConvertActivity).apply {
-                    contentDescription = "第 ${bar.number} 小节原谱"
-                    scaleType = ImageView.ScaleType.FIT_CENTER
-                    setImageBitmap(fragment)
-                    setBackgroundColor(Color.WHITE)
-                }, LinearLayout.LayoutParams(MATCH_PARENT, dp(112)))
+            val sideBySide = resources.configuration.screenWidthDp >= 720
+            val comparison = if (sideBySide) row().apply { gravity = android.view.Gravity.TOP } else column()
+            val original = column().apply {
+                addView(label("原谱", 14f, bold = true))
+                sourceMeasure(bar)?.let { addView(it, LinearLayout.LayoutParams(MATCH_PARENT, dp(if (sideBySide) 166 else 118))) }
+                if (bar.reviewRegions.isNotEmpty()) addView(label("框内为需确认的位置", 13f, AppUi.muted))
             }
-            if (bar.issues.isNotEmpty() || bar.review.isNotEmpty()) {
-                addView(label((bar.issues + bar.review).joinToString("\n"), 13f, AppUi.muted))
+            if (sideBySide) {
+                comparison.addView(original, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(10) })
+                comparison.addView(recognized, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            } else {
+                comparison.addView(original)
+                comparison.addView(recognized)
             }
+            addView(comparison)
+            val details = bar.issues.filterNot { isPdfMeasureLengthIssue(it, bar.meter) } + bar.review
+            if (details.isNotEmpty()) addView(label(details.joinToString("\n"), 13f, AppUi.muted))
             addView(feedback)
             val quick = row()
             quick.addView(duration, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             quick.addView(rest, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             addView(quick)
             addView(audition)
+            addView(batch)
             addView(confirmed)
             addView(button("高级文本编辑") { advanced.visibility = if (advanced.visibility == View.VISIBLE) View.GONE else View.VISIBLE })
             advanced.addView(label("每行填写时值与弦号-品位。和弦 4 1-3 2-0，休止符 8 R。\n8. 6-3m 表示附点八分音符加闷音。推弦 ^1 表示一个半音，^0>2>0 表示推两个半音后释放。指法末尾加 ~ 表示与上一个同弦同品音延续。时值加 t 表示三连音，加 g 表示拍前装饰音。", 13f))
@@ -617,7 +648,7 @@ class PdfConvertActivity : AppCompatActivity() {
         }
         updateBeatTools()
         val scroll = ScrollView(this).apply { addView(form) }
-        val dialog = AlertDialog.Builder(this).setTitle("第 ${bar.number} 小节 · ${bar.meter}").setView(scroll)
+        dialog = AlertDialog.Builder(this).setTitle("第 ${bar.number} 小节 · ${bar.meter}").setView(scroll)
             .setNegativeButton("取消", null).setPositiveButton("应用", null)
             .setNeutralButton(if (corrections.containsKey(key)) "恢复识别" else null) { _, _ ->
                 corrections.remove(key); confirmedCorrections.remove(key); pageData?.let { showPage(it, selected) }
@@ -633,7 +664,65 @@ class PdfConvertActivity : AppCompatActivity() {
         }
     }
 
-    private fun editBeatDuration(field: EditText) {
+    private data class RhythmTarget(val bar: PdfTabBar, val beats: List<PdfTabBeat>)
+
+    private fun confirmRhythmTargets(entry: EditableBar, field: EditText, targets: List<RhythmTarget>, editor: AlertDialog) {
+        if (targets.isEmpty()) return
+        val chosen = mutableSetOf<Int>()
+        val form = column().apply {
+            setPadding(dp(18), 0, dp(18), 0)
+            addView(label("对照原谱，勾选需要应用相同时值修正的小节。各小节保留自己的指法和技巧。", 14f))
+        }
+        lateinit var dialog: AlertDialog
+        for (target in targets) {
+            form.addView(CheckBox(this).apply {
+                val timing = target.beats.take(8).joinToString("、") { timingLabel(it) }
+                text = "第 ${target.bar.number} 小节\n$timing${if (target.beats.size > 8) "等 ${target.beats.size} 组" else ""}"
+                setOnCheckedChangeListener { _, selected ->
+                    if (selected) chosen.add(target.bar.number) else chosen.remove(target.bar.number)
+                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = chosen.isNotEmpty()
+                }
+            })
+            sourceMeasure(target.bar)?.let { form.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, dp(90))) }
+        }
+        dialog = AlertDialog.Builder(this).setTitle("应用到同节奏小节")
+            .setView(ScrollView(this).apply { addView(form) })
+            .setNegativeButton("返回", null)
+            .setPositiveButton("应用已选") { _, _ ->
+                val correctionsToSave = buildMap {
+                    put("${entry.index}/${entry.bar.number}", field.text.toString())
+                    for (target in targets) if (target.bar.number in chosen) {
+                        put("${entry.index}/${target.bar.number}", PdfTabCorrection.format(target.beats, entry.track.strings))
+                    }
+                }
+                confirmedCorrections.removeAll(correctionsToSave.keys)
+                corrections.putAll(correctionsToSave)
+                editor.dismiss()
+                pageData?.let { showPage(it, selected) }
+            }.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
+    }
+
+    private fun beatSummary(beat: PdfTabBeat, strings: Int, index: Int): String {
+        val name = timingLabel(beat)
+        val notes = beat.notes.sortedByDescending { it.string }.joinToString("、") { note ->
+            val string = strings - note.string + 1
+            if (note.dead) "${string} 弦 X" else "${string} 弦 ${note.fret} 品"
+        }
+        return "${index + 1}. $name · ${notes.ifEmpty { "休止" }}"
+    }
+
+    private fun timingLabel(beat: PdfTabBeat): String = buildString {
+        if (beat.grace != null) append("装饰音 ")
+        if (beat.triplet) append("三连 ")
+        if (beat.dots > 0) append(if (beat.dots == 1) "附点" else "双附点")
+        append(when (beat.denominator) {
+            1 -> "全音符"; 2 -> "二分音符"; 4 -> "四分音符"; 8 -> "八分音符"
+            16 -> "十六分音符"; 32 -> "三十二分音符"; else -> "六十四分音符"
+        })
+    }
+
+    private fun editBeatDuration(field: EditText, group: Int? = null) {
         val lines = field.text.lineSequence().map(String::trim).filter(String::isNotEmpty).toMutableList()
         val prefix = Regex("^\\d{1,2}")
         val values = listOf(1, 2, 4, 8, 16, 32, 64)
@@ -643,15 +732,19 @@ class PdfConvertActivity : AppCompatActivity() {
             val name = names.getOrNull(before?.let(values::indexOf) ?: -1) ?: "时值待确认"
             "第 ${i + 1} 组 · $name · ${line.substringAfter(' ').take(24)}"
         }.toTypedArray()
-        AlertDialog.Builder(this).setTitle("选择音符组或休止符").setItems(groups) { _, beat ->
+        fun chooseDuration(beat: Int) {
             AlertDialog.Builder(this).setTitle("第 ${beat + 1} 组选时值").setItems(names) { _, choice ->
                 lines[beat] = lines[beat].replaceFirst(prefix, values[choice].toString())
                 field.setText(lines.joinToString("\n"))
             }.show()
+        }
+        if (group != null) chooseDuration(group)
+        else AlertDialog.Builder(this).setTitle("选择音符组或休止符").setItems(groups) { _, beat ->
+            chooseDuration(beat)
         }.show()
     }
 
-    private fun sourceMeasure(bar: PdfTabBar): Bitmap? {
+    private fun sourceMeasure(bar: PdfTabBar): View? {
         val data = pageData ?: return null
         if (bar.page != page) return null
         val bitmap = data.bitmap ?: return null
@@ -659,10 +752,45 @@ class PdfConvertActivity : AppCompatActivity() {
         val scale = bitmap.width / pageWidth
         val box = bar.bounds
         val left = (box.left * scale).toInt().coerceIn(0, bitmap.width - 1)
-        val top = (box.top * scale).toInt().coerceIn(0, bitmap.height - 1)
+        val top = (minOf(box.top, bar.reviewRegions.minOfOrNull { it.bounds.top } ?: box.top) * scale).toInt()
+            .coerceIn(0, bitmap.height - 1)
         val right = (box.right * scale + 1).toInt().coerceIn(left + 1, bitmap.width)
-        val bottom = (box.bottom * scale + 1).toInt().coerceIn(top + 1, bitmap.height)
-        return Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top)
+        val bottom = (maxOf(box.bottom, bar.reviewRegions.maxOfOrNull { it.bounds.bottom } ?: box.bottom) * scale + 1).toInt()
+            .coerceIn(top + 1, bitmap.height)
+        val fragment = Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top)
+        return object : View(this) {
+            private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            private val destination = RectF()
+
+            init {
+                setBackgroundColor(Color.WHITE)
+                contentDescription = (listOf("第 ${bar.number} 小节原谱") + bar.reviewRegions.map { it.label })
+                    .distinct().joinToString("。")
+            }
+
+            override fun onDraw(canvas: Canvas) {
+                val factor = minOf(width.toFloat() / fragment.width, height.toFloat() / fragment.height)
+                val dx = (width - fragment.width * factor) / 2
+                val dy = (height - fragment.height * factor) / 2
+                destination.set(dx, dy, width - dx, height - dy)
+                paint.style = Paint.Style.FILL
+                paint.color = Color.WHITE
+                canvas.drawBitmap(fragment, null, destination, paint)
+                canvas.save()
+                canvas.clipRect(destination)
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = dp(1).toFloat()
+                paint.color = 0xffb53e32.toInt()
+                for (region in bar.reviewRegions) {
+                    val b = region.bounds
+                    canvas.drawRect(dx + ((b.left * scale - left) * factor).toFloat() - dp(2),
+                        dy + ((b.top * scale - top) * factor).toFloat() - dp(2),
+                        dx + ((b.right * scale - left) * factor).toFloat() + dp(2),
+                        dy + ((b.bottom * scale - top) * factor).toFloat() + dp(2), paint)
+                }
+                canvas.restore()
+            }
+        }
     }
 
     private fun editMeter(current: PdfMeter) {

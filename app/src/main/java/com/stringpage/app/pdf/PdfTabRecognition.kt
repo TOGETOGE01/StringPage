@@ -26,8 +26,11 @@ internal data class PdfTabBar(
     val meter: PdfMeter = PdfMeter(4, 4),
     val bpm: Int? = null,
     val provisionalMeter: Boolean = false,
-    val scanned: Boolean = false
+    val scanned: Boolean = false,
+    val reviewRegions: List<PdfReviewRegion> = emptyList()
 )
+
+internal data class PdfReviewRegion(val bounds: PdfBox, val label: String)
 
 internal data class PdfTabBeat(
     val denominator: Int,

@@ -8,6 +8,13 @@
     <item name="score_view" type="id" />
     <item name="score_title" type="id" />
     <item name="audio_source" type="id" />
+    <item name="recording_alignment" type="id" />
+    <item name="recording_alignment_panel" type="id" />
+    <item name="recording_alignment_value" type="id" />
+    <item name="recording_alignment_earlier" type="id" />
+    <item name="recording_alignment_later" type="id" />
+    <item name="recording_alignment_cancel" type="id" />
+    <item name="recording_alignment_save" type="id" />
     <item name="track_select" type="id" />
     <item name="playback_status" type="id" />
     <item name="time_position" type="id" />

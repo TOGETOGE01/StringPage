@@ -21,6 +21,7 @@ class EmbeddedAudio(private val failed: (Throwable) -> Unit) : IExternalMediaHan
     private var rate = 1.0
     private var appliedRate = 1.0
     private var volume = 1.0
+    private var recordingOffsetMs = 0
     private var pendingSeek: Long? = null
     private var queuedSeek: Long? = null
     private var clickSound: RecordingClickSound? = null
@@ -40,7 +41,8 @@ class EmbeddedAudio(private val failed: (Throwable) -> Unit) : IExternalMediaHan
                         (System.nanoTime() - anchor) / 1_000_000.0 * timestamp.mediaClockRate
                 } else current.currentPosition.toDouble()
                 val end = minOf(current.duration.toDouble(), metronomeEndMs ?: Double.POSITIVE_INFINITY)
-                clickClock?.update(position.coerceIn(0.0, end.coerceAtLeast(0.0)), rate)
+                val time = scoreMediaTime(position)
+                if (position >= recordingOffsetMs) clickClock?.update(time.coerceAtMost(end.coerceAtLeast(0.0)), rate)
             }
             main.postDelayed(this, 8)
         }
@@ -62,6 +64,20 @@ class EmbeddedAudio(private val failed: (Throwable) -> Unit) : IExternalMediaHan
 
     /** Preserve the recording clock when the notation engine snaps a pause to a beat. */
     internal fun restorePausedPosition(time: Double) = requestSeek(time)
+
+    // Offset at the recording boundary so the score's native sync points and slopes stay intact.
+    private fun scoreMediaTime(recordingTime: Double) =
+        (recordingTime - recordingOffsetMs).coerceIn(0.0, backingTrackDuration)
+
+    internal fun applyRecordingOffset(offsetMs: Int) {
+        if (recordingOffsetMs == offsetMs) return
+        recordingOffsetMs = offsetMs
+        val current = media ?: return
+        if (!ready || pendingSeek != null || queuedSeek != null) return
+        stopClicks()
+        output?.updatePosition(scoreMediaTime(current.currentPosition.toDouble()))
+        refreshMetronome()
+    }
 
     internal fun setMetronome(clock: AlphaTabMetronomeBridge.Clock?, cacheDir: File, volume: () -> Double) {
         stopClicks()
@@ -92,7 +108,7 @@ class EmbeddedAudio(private val failed: (Throwable) -> Unit) : IExternalMediaHan
             main.removeCallbacks(this)
             val current = media ?: return
             if (!ready || !playRequested) return
-            if (pendingSeek == null && queuedSeek == null) output?.updatePosition(current.currentPosition.toDouble())
+            if (pendingSeek == null && queuedSeek == null) output?.updatePosition(scoreMediaTime(current.currentPosition.toDouble()))
             // Native start/seek/buffering can temporarily report not playing.
             // Keep the clock alive until the controller pauses or completes.
             // Position notification can synchronously release or replace us.
@@ -103,8 +119,9 @@ class EmbeddedAudio(private val failed: (Throwable) -> Unit) : IExternalMediaHan
         }
     }
 
-    fun load(file: File, onReady: () -> Unit) {
+    fun load(file: File, offsetMs: Int = 0, onReady: () -> Unit) {
         release()
+        recordingOffsetMs = offsetMs
         rate = 1.0
         appliedRate = 1.0
         val next = MediaPlayer()
@@ -154,7 +171,7 @@ class EmbeddedAudio(private val failed: (Throwable) -> Unit) : IExternalMediaHan
         get() = volume
         set(value) { volume = value; if (ready) media?.setVolume(value.toFloat(), value.toFloat()) }
 
-    override fun seekTo(time: Double) = requestSeek(time)
+    override fun seekTo(time: Double) = requestSeek(time + recordingOffsetMs)
     private fun requestSeek(time: Double) {
         if (!ready || media == null) return
         stopClicks()
@@ -168,7 +185,7 @@ class EmbeddedAudio(private val failed: (Throwable) -> Unit) : IExternalMediaHan
         }
     }
     private fun publishSeek(current: MediaPlayer) {
-        output?.updatePosition(current.currentPosition.toDouble())
+        output?.updatePosition(scoreMediaTime(current.currentPosition.toDouble()))
         if (media === current && ready && pendingSeek == null && queuedSeek == null) onSeekSettled?.invoke()
         // The controller loops by seeking without a separate play command.
         if (media === current && ready && playRequested) startPlayback(current)
@@ -181,7 +198,7 @@ class EmbeddedAudio(private val failed: (Throwable) -> Unit) : IExternalMediaHan
     }
     private fun startPlayback(current: MediaPlayer) {
         if (pendingSeek != null || queuedSeek != null) return
-        if (clickVolume() > 0.0) clickClock?.prime(current.currentPosition.toDouble(), rate)
+        if (clickVolume() > 0.0) clickClock?.prime(scoreMediaTime(current.currentPosition.toDouble()), rate)
         applyRate(current)
         if (!current.isPlaying) current.start()
         main.removeCallbacks(poll)

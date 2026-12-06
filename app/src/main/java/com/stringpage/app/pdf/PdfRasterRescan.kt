@@ -46,7 +46,7 @@ internal object PdfRasterRescan {
             if (!tiesMatch(incoming, candidate.beats.firstOrNull())) continue
             val next = bars.getOrNull(index + 1)
             if (next != null && !tiesMatch(candidate.beats.lastOrNull()?.notes.orEmpty(), next.beats.firstOrNull())) continue
-            bars[index] = current.copy(beats = candidate.beats, issues = emptyList(), review = candidate.review)
+            bars[index] = current.copy(beats = candidate.beats, issues = emptyList(), review = candidate.review, reviewRegions = emptyList())
         }
         return original.copy(tracks = listOf(track.copy(bars = bars)))
     }

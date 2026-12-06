@@ -25,12 +25,15 @@ import com.stringpage.app.pdf.PdfBox
 import com.stringpage.app.pdf.PdfConversionDocument
 import com.stringpage.app.pdf.PdfConversionException
 import com.stringpage.app.pdf.PdfMeter
+import com.stringpage.app.pdf.PdfPageFretSamples
 import com.stringpage.app.pdf.PdfLine
 import com.stringpage.app.pdf.PdfPoint
 import com.stringpage.app.pdf.PdfRasterPrintLayout
 import com.stringpage.app.pdf.PdfRasterLayout
 import com.stringpage.app.pdf.PdfRasterRescan
 import com.stringpage.app.pdf.PdfRasterGlyphs
+import com.stringpage.app.pdf.PdfRasterImage
+import com.stringpage.app.pdf.PdfRhythmRepair
 import com.stringpage.app.pdf.PdfPrintFrets
 import com.stringpage.app.pdf.PdfRasterTab
 import com.stringpage.app.pdf.RasterTabStaff
@@ -53,6 +56,56 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class PdfScannedTabTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun samePageFretRecoveryRequiresTwoMeasuresAndRejectsConflictingGlyphs() {
+        val pixels = ByteArray(10 * 14) { i ->
+            val x = i % 10
+            val y = i / 10
+            if ((y in 1..3 && x in 1..8) || (y in 4..12 && x in 8 - y / 2..9 - y / 2)) (-1).toByte() else 0
+        }
+        val patch = PdfRasterImage(10, 14, pixels).filter(RasterBox(0, 0, 10, 14))
+        val good = PdfRasterGlyphs.Match("7", 0.31, 0.12)
+        val uncertain = good.copy(distance = 0.60, separation = 0.01)
+        val duplicate = PdfPageFretSamples().apply {
+            learn(good, patch, .8, 1); learn(good, patch, .8, 1)
+        }
+        assertFalse(duplicate.finishLearning())
+        assertNull(duplicate.recover(uncertain, patch, .8, 2))
+        val known = PdfPageFretSamples().apply {
+            learn(good, patch, .8, 1); learn(good, patch, .8, 2)
+        }
+        assertTrue(known.finishLearning())
+        assertEquals("7", known.recover(uncertain, patch, .8, 3))
+        assertNull(known.recover(uncertain, patch, .8, 1))
+        assertNull(known.recover(uncertain, patch, .6, 3))
+        val conflict = PdfPageFretSamples().apply {
+            learn(good, patch, .8, 1); learn(good, patch, .8, 2)
+            learn(good.copy(value = "1"), patch, .8, 3)
+        }
+        assertTrue(conflict.finishLearning())
+        assertNull(conflict.recover(uncertain, patch, .8, 4))
+    }
+
+    @Test fun repeatedRhythmRepairDoesNotCopyFingeringsOrClearUnrelatedIssues() {
+        val meter = PdfMeter(4, 4)
+        val issue = "识别出的节奏未填满 $meter 小节"
+        fun quarter(fret: Int) = PdfTabBeat(4, listOf(PdfTabNote(5, fret, palmMute = true)))
+        val before = PdfTabBar(4, 1, PdfBox(0.0, 0.0, 100.0, 100.0), listOf(quarter(5), quarter(7), quarter(8)),
+            listOf(issue), emptyList(), meter)
+        val after = before.beats + PdfTabBeat(4, emptyList())
+        val repair = checkNotNull(PdfRhythmRepair.from(before, after))
+        val other = before.copy(number = 5, beats = listOf(quarter(12), quarter(14), quarter(15)), review = listOf("推弦待确认"))
+        val proposed = checkNotNull(repair.applyTo(other))
+        assertEquals(other.beats, proposed.dropLast(1))
+        assertEquals(after.last(), proposed.last())
+        val corrected = PdfTabCorrection.review(other, 6, PdfTabCorrection.format(proposed, 6), false)
+        assertTrue(corrected.issues.isEmpty())
+        assertEquals(other.review, corrected.review)
+        assertNull(repair.applyTo(other.copy(issues = listOf(issue, "第 1 弦品位需确认"))))
+        assertNull(repair.applyTo(other.copy(beats = listOf(quarter(12), PdfTabBeat(4, emptyList()), quarter(15)))))
+        assertNull(repair.applyTo(other.copy(meter = PdfMeter(3, 4))))
+        assertNull(PdfRhythmRepair.from(before, after.toMutableList().apply { this[0] = quarter(4) }))
+    }
 
     @Test fun printedRescanOnlyUsesCompleteAlignedBarsWithEvidence() {
         fun quarter(fret: Int, tied: Boolean = false) = PdfTabBeat(4, listOf(PdfTabNote(6, fret, tied = tied)))

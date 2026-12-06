@@ -35,6 +35,7 @@ internal class RecordingSyncDialog(
     private val initialTick: Double,
     private val initialMs: Double,
     original: List<ScoreRecording.Point>,
+    private val hasRecordingOffset: Boolean,
     private val save: (List<ScoreRecording.Point>, Double) -> Unit
 ) {
     private var duration = 0.0
@@ -99,6 +100,10 @@ internal class RecordingSyncDialog(
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(4), dp(20), dp(12))
             isFocusableInTouchMode = true
+            if (hasRecordingOffset) addView(TextView(activity).apply {
+                text = "保存新的同步点后，整首偏移会归零。"
+                setTextColor(AppUi.muted)
+            })
             addView(measure, LinearLayout.LayoutParams(-1, dp(48)))
             addView(field("小节内位置（%）", position))
             addView(wave, LinearLayout.LayoutParams(-1, dp(104)))

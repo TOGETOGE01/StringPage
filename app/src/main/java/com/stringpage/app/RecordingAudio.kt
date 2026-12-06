@@ -8,12 +8,22 @@ import android.media.MediaFormat
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
+import java.security.MessageDigest
 
 /** Validates the selected stream before it enters the score or its undo history. */
 internal object RecordingAudio {
     const val MAX_BYTES = 32 * 1024 * 1024
+    const val MAX_ALIGNMENT_MS = 2000
 
     data class Clip(val bytes: Uint8Array, val durationMs: Long)
+
+    fun alignmentKey(document: String, bytes: Uint8Array): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update(document.toByteArray(Charsets.UTF_8))
+        digest.update(0.toByte())
+        digest.update(bytes.buffer.asByteArray(), bytes.byteOffset.toInt(), bytes.length.toInt())
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
 
     fun read(input: InputStream, cache: File): Clip {
         val file = File.createTempFile("recording-import-", ".audio", cache)

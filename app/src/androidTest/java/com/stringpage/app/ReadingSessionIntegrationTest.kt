@@ -11,11 +11,13 @@ import alphaTab.synth.IExternalMediaSynthOutput
 import alphaTab.synth.PlayerState
 import android.content.Intent
 import android.graphics.drawable.ColorDrawable
+import android.graphics.Rect
 import android.net.Uri
 import android.media.MediaPlayer
 import android.os.SystemClock
 import android.view.View
 import android.widget.Button
+import android.widget.TextView
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
@@ -154,6 +156,106 @@ class ReadingSessionIntegrationTest {
             assertTrue(api.isLooping)
             assertEquals(.73, api.playbackSpeed, 0.0)
             assertEquals(PlayerState.Paused, api.playerState)
+        }
+    }
+
+    @Test fun recordingOffsetPreviewsLiveAndPersistsOnlyForTheSavedScore() {
+        val uri = Uri.fromFile(file)
+        val other = File.createTempFile("other-alignment-", ".gp", instrument.targetContext.cacheDir)
+        val tick = 12800.0
+        fun button(id: Int) = activity.findViewById<Button>(id)
+        fun offsetLabel() = activity.findViewById<TextView>(R.id.recording_alignment_value).text.toString()
+        fun seek() {
+            ui { api.tickPosition = tick }
+            var previous = -1
+            var stable = 0
+            await("native recording seek settles") {
+                val position = nativePosition()
+                stable = if (position > 0 && position == previous && kotlin.math.abs(api.tickPosition - tick) < 20) stable + 1 else 0
+                previous = position
+                stable >= 3
+            }
+        }
+        try {
+            other.writeBytes(file.readBytes())
+            ui { activity.changeSpeed(.5); assertTrue(activity.applyLoopRange(4, 6)) }
+            seek()
+            val base = ui { nativePosition() }
+            val unshiftedTime = ui { api.timePosition }
+            ui {
+                val entry = button(R.id.recording_alignment)
+                assertTrue(entry.isShown && entry.isEnabled)
+                entry.performClick()
+                repeat(4) { button(R.id.recording_alignment_later).performClick() }
+                assertEquals("光标延后 200 ms", offsetLabel())
+            }
+            await("cursor follows the adjusted score clock while the recording remains at the same position") {
+                nativePosition() == base && kotlin.math.abs((unshiftedTime - api.timePosition) * .5 - 200) < 30
+            }
+            await("alignment panel laid out") { button(R.id.recording_alignment_save).width > 0 }
+            ui {
+                for (id in listOf(R.id.audio_source, R.id.recording_alignment, R.id.recording_alignment_earlier,
+                    R.id.recording_alignment_later, R.id.recording_alignment_cancel, R.id.recording_alignment_save, R.id.play_pause)) {
+                    val control = button(id)
+                    val bounds = Rect()
+                    assertTrue("Clipped alignment control: ${control.text}",
+                        control.getGlobalVisibleRect(bounds) && bounds.width() == control.width && bounds.height() == control.height)
+                    assertEquals("Truncated alignment control: ${control.text}", 0, control.layout.getEllipsisCount(0))
+                }
+                val score = activity.findViewById<AlphaTabView>(R.id.score_view)
+                val visible = Rect()
+                assertTrue("Score must remain visible during alignment",
+                    score.getGlobalVisibleRect(visible) && visible.height() / activity.resources.displayMetrics.density >= 80)
+                button(R.id.play_pause).performClick()
+                assertTrue(api.isLooping)
+            }
+            await("recording advances with the alignment controls open") { nativePosition() > base + 100 }
+            ui {
+                button(R.id.recording_alignment_earlier).performClick()
+                assertEquals("光标延后 150 ms", offsetLabel())
+                assertEquals(PlayerState.Playing, api.playerState)
+                button(R.id.play_pause).performClick()
+                button(R.id.recording_alignment_save).performClick()
+            }
+            seek()
+            ui { assertEquals((base + 150).toDouble(), nativePosition().toDouble(), 24.0) }
+            ui {
+                button(R.id.recording_alignment).performClick()
+                repeat(5) { button(R.id.recording_alignment_earlier).performClick() }
+                assertEquals("光标提前 100 ms", offsetLabel())
+                button(R.id.recording_alignment_cancel).performClick()
+                assertEquals("光标延后 150 ms", offsetLabel())
+                activity.switchSource(false)
+            }
+            ready()
+            ui {
+                assertEquals(View.GONE, button(R.id.recording_alignment).visibility)
+                activity.switchSource(true)
+            }
+            ready()
+            seek()
+            ui {
+                assertEquals((base + 150).toDouble(), nativePosition().toDouble(), 24.0)
+                activity.openUri(Uri.fromFile(other))
+            }
+            ready()
+            ui {
+                assertEquals("整首偏移 0 ms", offsetLabel())
+                activity.openUri(uri)
+            }
+            ready()
+            ui { assertEquals("光标延后 150 ms", offsetLabel()) }
+            seek()
+            ui {
+                assertEquals((base + 150).toDouble(), nativePosition().toDouble(), 24.0)
+                assertEquals(PlayerState.Paused, api.playerState)
+            }
+        } finally {
+            other.delete()
+            val reopened = ScoreLoader.loadScoreFromBytes(Uint8Array(file.readBytes().asUByteArray()), Settings())
+            val key = RecordingAudio.alignmentKey(uri.toString(), reopened.backingTrack!!.rawAudioFile!!)
+            instrument.targetContext.getSharedPreferences("recording-alignment", android.content.Context.MODE_PRIVATE)
+                .edit().remove(key).apply()
         }
     }
     @Test fun recreatingTheScreenRestoresTheReadingAndPracticeContextWithoutAutoplay() {

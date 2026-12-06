@@ -91,6 +91,10 @@ open class MainActivity : AppCompatActivity() {
     private var fileLabel = ""
     private var embeddedFile: File? = null
     private var recordingDialog: AlertDialog? = null
+    private val recordingAlignment by lazy { getSharedPreferences("recording-alignment", MODE_PRIVATE) }
+    private var recordingAlignmentKey: String? = null
+    private var savedRecordingOffset = 0
+    private var previewRecordingOffset: Int? = null
     private var embeddedReady = false
     private var midiReady = false
     private var preparedScoreTime: PreparedScoreTime? = null
@@ -111,6 +115,9 @@ open class MainActivity : AppCompatActivity() {
     private lateinit var subtitle: TextView
     private lateinit var draftIndicator: TextView
     private lateinit var source: Button
+    private lateinit var alignRecording: Button
+    private lateinit var alignmentPanel: LinearLayout
+    private lateinit var alignmentValue: TextView
     private lateinit var status: TextView
     private lateinit var empty: LinearLayout
     private lateinit var play: Button
@@ -291,6 +298,7 @@ open class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
+                    previewRecordingOffset != null -> closeRecordingAlignment()
                     loopPicking -> cancelLoopPick()
                     practiceInline -> closePractice()
                     scoreEntry.isOpen -> setScoreEditing(false)
@@ -466,8 +474,20 @@ open class MainActivity : AppCompatActivity() {
         source = button("音源") { chooseSource() }.apply { id = R.id.audio_source; AppUi.iconButton(this, "audio", accent) }
         track = button("声部") { chooseTrack() }.apply { id = R.id.track_select; AppUi.iconButton(this, "track", muted) }
         zoom = button("谱面") { chooseScoreDisplay() }.apply { id = R.id.notation_select; AppUi.iconButton(this, "score", muted) }
-        scoreTools.addWeighted(track, 1.55f, 48); scoreTools.addWeighted(source, 1.15f, 48); scoreTools.addWeighted(zoom, 0.8f, 48)
+        alignRecording = button("对齐") { toggleRecordingAlignment() }.apply {
+            id = R.id.recording_alignment
+            visibility = View.GONE
+            setPadding(0, 0, 0, 0)
+        }
+        scoreTools.addWeighted(track, 1.55f, 48)
+        scoreTools.addWeighted(source, 1.25f, 48)
+        scoreTools.addView(alignRecording, LinearLayout.LayoutParams(dp(50), dp(48)).apply { marginEnd = dp(6) })
+        scoreTools.addWeighted(zoom, 0.8f, 48)
         infoPanel.addView(scoreTools); workspace.addView(infoPanel)
+        alignmentPanel = buildRecordingAlignment()
+        workspace.addView(alignmentPanel, LinearLayout.LayoutParams(-1, -2).apply {
+            marginStart = dp(8); marginEnd = dp(8); bottomMargin = dp(4)
+        })
         loopHint = row().apply {
             id = R.id.reader_loop_selection
             visibility = View.GONE
@@ -898,6 +918,7 @@ open class MainActivity : AppCompatActivity() {
     }
 
     private fun toggleFullSheet() {
+        closeRecordingAlignment()
         fullSheet = !fullSheet
         if (fullSheet) practiceInline = false
         applyAdaptiveLayout(currentWidth)
@@ -1046,6 +1067,8 @@ open class MainActivity : AppCompatActivity() {
 
     private fun refreshPanels() {
         updateReaderChrome()
+        alignRecording.visibility = if (hasAudio && audioMode && !preparedMode) View.VISIBLE else View.GONE
+        updateRecordingAlignmentButton()
         recentUi.refresh(); voiceList.removeAllViews()
         val loaded = score
         if (loaded != null) for ((index, voice) in loaded.tracks.withIndex()) {
@@ -1136,6 +1159,7 @@ open class MainActivity : AppCompatActivity() {
             it.isEnabled = ready; it.alpha = if (ready) 1f else 0.4f
         }
         listOf(source, track, zoom, practiceToggle).forEach { it.isEnabled = score != null && !loading }
+        alignRecording.isEnabled = ready
         moreButton.isEnabled = !loading
     }
 
@@ -1319,6 +1343,108 @@ open class MainActivity : AppCompatActivity() {
             .setPositiveButton("移除") { _, _ -> editor.replaceRecording(null) }.show()
     }
 
+    private fun buildRecordingAlignment() = LinearLayout(this).apply {
+        id = R.id.recording_alignment_panel
+        orientation = LinearLayout.VERTICAL
+        visibility = View.GONE
+        setPadding(dp(8), dp(4), dp(2), dp(4))
+        background = AppUi.surface(this@MainActivity, AppUi.panel, 14, AppUi.line)
+        alignmentValue = text("整首偏移 0 ms", 13f).apply {
+            id = R.id.recording_alignment_value
+            typeface = AppUi.medium
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        addView(row().apply {
+            addWeighted(alignmentValue, 1.5f)
+            addWeighted(button("提前 50 ms") { nudgeRecordingAlignment(-50) }.apply {
+                id = R.id.recording_alignment_earlier
+                setPadding(dp(4), 0, dp(4), 0)
+            })
+            addWeighted(button("延后 50 ms") { nudgeRecordingAlignment(50) }.apply {
+                id = R.id.recording_alignment_later
+                setPadding(dp(4), 0, dp(4), 0)
+            })
+        })
+        addView(row().apply {
+            addWeighted(button("波形校准") { showRecordingSync() }, 1.45f)
+            addWeighted(button("归零") { previewRecordingAlignment(0) })
+            addWeighted(button("取消") { closeRecordingAlignment() }.apply { id = R.id.recording_alignment_cancel })
+            addWeighted(button("保存", true) { closeRecordingAlignment(save = true) }.apply { id = R.id.recording_alignment_save })
+        })
+    }
+
+    private fun toggleRecordingAlignment() {
+        if (previewRecordingOffset != null) {
+            closeRecordingAlignment()
+        } else if (hasAudio && audioMode && !preparedMode && play.isEnabled && !loading) {
+            cancelLoopPick()
+            previewRecordingOffset = savedRecordingOffset
+            alignmentPanel.visibility = View.VISIBLE
+            updateRecordingAlignmentButton()
+        }
+    }
+
+    private fun nudgeRecordingAlignment(delta: Int) {
+        previewRecordingOffset?.let { previewRecordingAlignment(it + delta) }
+    }
+
+    private fun previewRecordingAlignment(offset: Int) {
+        if (previewRecordingOffset == null || !embeddedReady) return
+        val limit = minOf(RecordingAudio.MAX_ALIGNMENT_MS, (embedded.backingTrackDuration.toInt() - 250).coerceAtLeast(0))
+        val value = offset.coerceIn(-limit, limit)
+        val loop = sheet.api.playbackRange?.takeIf { sheet.api.isLooping }
+        if (loop != null && !recordingLoopPlayable(loop.startTick, loop.endTick, value)) {
+            Toast.makeText(this, "校准后当前循环超出录音，请先调整循环范围。", Toast.LENGTH_SHORT).show()
+            return
+        }
+        previewRecordingOffset = value
+        embedded.applyRecordingOffset(value)
+        updateRecordingAlignmentButton()
+    }
+
+    private fun closeRecordingAlignment(save: Boolean = false) {
+        val preview = previewRecordingOffset ?: return
+        previewRecordingOffset = null
+        alignmentPanel.visibility = View.GONE
+        if (save) {
+            saveRecordingOffset(preview)
+            val message = if (recordingAlignmentKey != null) "已保存录音偏移" else "录音偏移已应用于本次打开"
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        } else {
+            embedded.applyRecordingOffset(savedRecordingOffset)
+        }
+        updateRecordingAlignmentButton()
+    }
+
+    private fun saveRecordingOffset(offset: Int) {
+        savedRecordingOffset = offset
+        recordingAlignmentKey?.let { key ->
+            recordingAlignment.edit().apply {
+                if (offset == 0) remove(key) else putInt(key, offset)
+            }.apply()
+        }
+    }
+
+    private fun loadRecordingOffset(key: String?) {
+        recordingAlignmentKey = key
+        savedRecordingOffset = key?.let { recordingAlignment.getInt(it, 0) }
+            ?.coerceIn(-RecordingAudio.MAX_ALIGNMENT_MS, RecordingAudio.MAX_ALIGNMENT_MS) ?: 0
+    }
+
+    private fun updateRecordingAlignmentButton() {
+        val preview = previewRecordingOffset
+        val offset = preview ?: savedRecordingOffset
+        val label = when {
+            offset < 0 -> "光标提前 ${-offset} ms"
+            offset > 0 -> "光标延后 $offset ms"
+            else -> "整首偏移 0 ms"
+        }
+        alignmentValue.text = label
+        alignRecording.isSelected = preview != null
+        alignRecording.contentDescription = "录音对齐，$label"
+        alignRecording.tooltipText = "校准整首录音偏移"
+    }
+
     private fun showRecordingSync() {
         val loaded = score ?: return
         val file = embeddedFile ?: return
@@ -1329,13 +1455,18 @@ open class MainActivity : AppCompatActivity() {
         }
         val visits = ScoreRecording.visits(lookup)
         if (visits.isEmpty()) return
+        closeRecordingAlignment()
         val tick = sheet.api.tickPosition
         val time = if (audioMode && !preparedMode) embedded.currentPositionMs else null
         pausePlayback()
         recordingDialog?.dismiss()
         recordingDialog = RecordingSyncDialog(this, file, visits, tick,
-            time ?: preparedScoreTime?.timeAt(tick) ?: 0.0, ScoreRecording.points(loaded)) { points, duration ->
-            if (score === loaded) editor.setRecordingPoints(points, visits, duration)
+            time ?: preparedScoreTime?.timeAt(tick) ?: 0.0, ScoreRecording.points(loaded), savedRecordingOffset != 0) { points, duration ->
+            if (score === loaded && editor.setRecordingPoints(points, visits, duration)) {
+                saveRecordingOffset(0)
+                embedded.applyRecordingOffset(0)
+                updateRecordingAlignmentButton()
+            }
         }.show()
     }
 
@@ -1576,6 +1707,7 @@ open class MainActivity : AppCompatActivity() {
         uri: Uri?, recovered: Boolean = false, newDocument: Boolean = false, retained: ThemeDocument? = null,
         read: () -> Pair<String, Score>
     ) {
+        closeRecordingAlignment()
         recordingDialog?.dismiss()
         recordingDialog = null
         if (scoreEntry.isOpen) setScoreEditing(false)
@@ -1590,16 +1722,17 @@ open class MainActivity : AppCompatActivity() {
         io.execute {
             try {
                 val (label, parsed) = read()
-                val rawAudio = parsed.backingTrack?.rawAudioFile
+                val rawAudio = parsed.backingTrack?.rawAudioFile?.takeIf { it.length > 0 }
                 val lyrics = ScoreLyrics.trackIndexes(parsed)
-                val audioFile = rawAudio?.takeIf { it.length > 0 }?.let { RecordingAudio.materialize(it, cacheDir) }
+                val key = uri?.toString()
+                val alignmentKey = if (rawAudio != null && key != null) RecordingAudio.alignmentKey(key, rawAudio) else null
+                val audioFile = rawAudio?.let { RecordingAudio.materialize(it, cacheDir) }
                 runOnUiThread {
                     if (token != generation || isDestroyed) {
                         audioFile?.delete()
                         return@runOnUiThread
                     }
                     loading = false; loadingIndicator.visibility = View.GONE
-                    val key = uri?.toString()
                     val resume = retained?.reader?.copy(document = key ?: transientPlaybackKey)
                         ?: pendingReaderSession?.takeIf { it.document == key }
                     pendingReaderSession = resume
@@ -1625,6 +1758,7 @@ open class MainActivity : AppCompatActivity() {
                     embedded.release(); embeddedReady = false; midiReady = false; preparedScoreTime = null
                     liveAmp?.close(); liveAmp = null
                     embeddedFile?.delete(); embeddedFile = audioFile
+                    loadRecordingOffset(alignmentKey)
                     currentSpeed = resume?.speed ?: 1.0
                     resume?.let {
                         sheet.settings.display.scale=it.scale
@@ -1736,6 +1870,15 @@ open class MainActivity : AppCompatActivity() {
         audio.setLoop(range?.let { timing.timeAt(it.startTick) + audio.syncOffsetMs }, end)
     }
 
+    private fun recordingLoopPlayable(start: Double, end: Double, offset: Int): Boolean {
+        if (offset == 0 || !audioMode || preparedMode || !embeddedReady) return true
+        val time = preparedScoreTime ?: return true
+        val map = recordingMetronomeMap ?: return true
+        val startMs = map.mediaAt(time.scoreTimeAt(start)) + offset
+        val endMs = map.mediaAt(time.scoreTimeAt(end)) + offset
+        return startMs < embedded.backingTrackDuration && endMs > 0.0
+    }
+
     private fun restorePlaybackPosition() {
         if (!midiReady || !sheet.api.isReadyForPlayback || sheet.api.endTick<=0 || sheet.api.score!==score || (audioMode && !embeddedReady)) return
         if(restoreRequestedTick!=null) return
@@ -1751,7 +1894,8 @@ open class MainActivity : AppCompatActivity() {
             val range = session.loop?.let { saved ->
                 val endpoints = if (saved.fromBar != null && saved.toBar != null) barLoopTicks(saved.fromBar, saved.toBar) else null
                 if (endpoints == null) saved else saved.copy(start = endpoints.first, end = endpoints.second)
-            }?.takeIf { it.start < sheet.api.endTick && it.end <= sheet.api.endTick }
+            }?.takeIf { it.start < sheet.api.endTick && it.end <= sheet.api.endTick &&
+                (!it.enabled || recordingLoopPlayable(it.start, it.end, savedRecordingOffset)) }
             sheet.api.playbackRange=range?.let { saved -> PlaybackRange().apply { startTick=saved.start;endTick=saved.end } }
             sheet.api.isLooping=range?.enabled ?: false
             updateLiveLoop()
@@ -1867,6 +2011,7 @@ open class MainActivity : AppCompatActivity() {
         expected: Score, stems: AmpStems, settings: Map<Int, GuitarAmpSettings>, factory: FactoryScoreRenderer.StemResult?
     ) {
         if (score !== expected || isDestroyed) { stems.close(); return }
+        closeRecordingAlignment()
         val api = sheet.api
         val session = captureReaderSession(allowTransient = true)?.copy(source = if (factory == null) "amp" else "prepared")
         val resume = factory == null && api.playerState == PlayerState.Playing
@@ -1921,6 +2066,7 @@ open class MainActivity : AppCompatActivity() {
 
     internal fun changeTheme(next: ReaderTheme) {
         if (theme == next || loading || preparingExport != null || themeChange.pending != null) return
+        closeRecordingAlignment()
         val retained = score?.let { current ->
             val reader = checkNotNull(captureReaderSession(allowTransient = true))
             ThemeDocument(current, fileLabel, documentKey, modified, reader, editor.session(), scoreEntry.isOpen,
@@ -1967,6 +2113,9 @@ open class MainActivity : AppCompatActivity() {
                 if (available) {
                     if (!pdfPreview) {
                         val recording = buildList {
+                            if (hasAudio && audioMode && !preparedMode) add(ReaderMenu.Action("快速对齐原曲", "tempo", enabled = play.isEnabled) {
+                                toggleRecordingAlignment()
+                            })
                             if (hasAudio) add(ReaderMenu.Action("校准录音同步点", "tempo", enabled = embeddedFile != null) { showRecordingSync() })
                             add(ReaderMenu.Action(if (hasAudio) "替换内嵌录音" else "导入本地录音", "audio") { pickRecording() })
                             if (hasAudio) add(ReaderMenu.Action("移除内嵌录音", "audio") { confirmRemoveRecording() })
@@ -2011,10 +2160,12 @@ open class MainActivity : AppCompatActivity() {
         val recordingChanged = edit == ScoreStructure.RecordingEdit
         val raw = next.backingTrack?.rawAudioFile?.takeIf { it.length > 0 }
         if (recordingChanged) {
+            closeRecordingAlignment()
             embedded.release()
             embeddedReady = false
             embeddedFile?.delete()
             embeddedFile = null
+            loadRecordingOffset(null)
             hasAudio = raw != null
             audioMode = hasAudio
             factoryMode = false
@@ -2066,15 +2217,20 @@ open class MainActivity : AppCompatActivity() {
 
     private fun loadEditedRecording(raw: Uint8Array) {
         val load = generation
+        val document = documentKey
         io.execute {
-            val result = runCatching { RecordingAudio.materialize(raw, cacheDir) }
+            val result = runCatching {
+                val key = document?.let { RecordingAudio.alignmentKey(it, raw) }
+                RecordingAudio.materialize(raw, cacheDir) to key
+            }
             runOnUiThread {
                 if (load != generation || score?.backingTrack?.rawAudioFile !== raw || isDestroyed || embeddedFile != null) {
-                    result.getOrNull()?.delete()
+                    result.getOrNull()?.first?.delete()
                     return@runOnUiThread
                 }
-                result.onSuccess { file ->
+                result.onSuccess { (file, key) ->
                     embeddedFile = file
+                    loadRecordingOffset(key)
                     if (audioMode && !preparedMode) prepareEmbedded(file)
                 }.onFailure { error ->
                     switchSource(false)
@@ -2362,7 +2518,7 @@ open class MainActivity : AppCompatActivity() {
 
     private fun prepareEmbedded(file: File) {
         try {
-            embedded.load(file) {
+            embedded.load(file, savedRecordingOffset) {
                 embeddedReady = true
                 bindEmbeddedOutput()
                 embedded.masterVolume = sheet.api.masterVolume
@@ -2429,6 +2585,7 @@ open class MainActivity : AppCompatActivity() {
 
     internal fun switchSource(useEmbedded: Boolean) {
         if ((useEmbedded == audioMode && !preparedMode) || score == null) return
+        closeRecordingAlignment()
         if (factorySetupDelegate.isInitialized()) factorySetup.cancel()
         if (ampSetupDelegate.isInitialized()) ampSetup.cancel()
         val session=captureReaderSession()?.copy(source=if(useEmbedded && hasAudio) "embedded" else "synth")
@@ -2588,6 +2745,11 @@ open class MainActivity : AppCompatActivity() {
             return false
         }
         val (start, end) = barLoopTicks(from, to) ?: return false
+        if (!recordingLoopPlayable(start, end, savedRecordingOffset) ||
+            !recordingLoopPlayable(start, end, previewRecordingOffset ?: savedRecordingOffset)) {
+            Toast.makeText(this, "当前录音偏移使这段循环超出录音范围。", Toast.LENGTH_SHORT).show()
+            return false
+        }
         loopFromBar=from;loopToBar=to
         sheet.api.playbackRange = PlaybackRange().apply { startTick = start; endTick = end }
         sheet.api.isLooping = true
@@ -2668,7 +2830,9 @@ open class MainActivity : AppCompatActivity() {
         if (::scoreEntry.isInitialized) scoreEntry.cancelMidiInput()
         if (resumeAfterToneReload != null) resumeAfterToneReload = false
         if (bankLibraryDelegate.isInitialized()) bankLibrary.stop()
-        pausePlayback(); embedded.pause(); practice.close(); audioManager.abandonAudioFocusRequest(focus); super.onPause()
+        pausePlayback()
+        closeRecordingAlignment()
+        embedded.pause(); practice.close(); audioManager.abandonAudioFocusRequest(focus); super.onPause()
     }
     override fun onDestroy() {
         preparingExport?.set(true)

@@ -116,13 +116,14 @@ internal object PdfTabCorrection {
     fun correct(original: PdfTabBar, strings: Int, text: String): PdfTabBar {
         val beats = parseBeats(original, strings, text)
         pdfRequire(pdfBeatsFit(beats, original.meter), "音符与休止符的时值需要填满 ${original.meter} 小节。")
-        return original.copy(beats = beats, issues = emptyList(), review = emptyList())
+        return original.copy(beats = beats, issues = emptyList(), review = emptyList(), reviewRegions = emptyList())
     }
 
     fun review(original: PdfTabBar, strings: Int, text: String, confirmed: Boolean): PdfTabBar {
         val corrected = correct(original, strings, text)
         if (confirmed) return corrected
-        return corrected.copy(issues = original.issues.filterNot { isPdfMeasureLengthIssue(it, original.meter) }, review = original.review)
+        return corrected.copy(issues = original.issues.filterNot { isPdfMeasureLengthIssue(it, original.meter) },
+            review = original.review, reviewRegions = original.reviewRegions)
     }
 
     fun parseBeats(original: PdfTabBar, strings: Int, text: String): List<PdfTabBeat> {
