@@ -269,6 +269,12 @@ internal class BasicScoreEditor(
         ScoreStructure.setTempo(score.masterBars.at(bar, "小节"), bpm)
     }
 
+    internal fun setBarMeter(bar: Int, meter: ScoreStructure.Meter): Boolean =
+        mutate("第 ${bar + 1} 小节拍号设为 $meter", ScoreStructure.MeterEdit) { score ->
+            val ids = nextElementIds(score)
+            ScoreStructure.setMeter(score, bar, meter) { ids.beat++ }
+        }
+
     internal fun replaceRecording(clip: RecordingAudio.Clip?): Boolean =
         mutate(if (clip == null) "已移除内嵌录音" else "已导入内嵌录音", ScoreStructure.RecordingEdit) { score ->
             if (clip == null && score.backingTrack == null) return@mutate false
@@ -376,6 +382,26 @@ internal class BasicScoreEditor(
         }
     }
 
+    internal fun putWrittenPitch(address: BeatAddress, pitch: Int): Boolean = mutate("输入音高") { score ->
+        var beat = editableBeat(score, address)
+        require(beat.voice.bar.staff.tuning.length == 0.0) { "请选择使用五线谱录入音高的谱表。" }
+        require(pitch in 0..127) { "音高超出可记谱范围。" }
+        require(beat.graceType == GraceType.None) { "请选择常规节拍后输入音高。" }
+        if (beat.notes.any { writtenPitch(it) == pitch }) return@mutate false
+        val ids = nextElementIds(score)
+        if (beat.voice.isEmpty) {
+            ScoreStructure.enableVoice(beat.voice.bar.staff, address.bar, address.voice) { ids.beat++ }
+            beat = editableBeat(score, address)
+        }
+        beat.isEmpty = false
+        beat.addNote(Note().apply {
+            id = ids.note++
+            octave = (pitch / 12).toDouble()
+            tone = (pitch % 12).toDouble()
+        })
+        true
+    }
+
     internal fun putMidiChord(address: BeatAddress, attacks: List<MidiAttack>, preferredString: Int = 0): Boolean =
         mutate("写入 MIDI 音符") { score ->
             require(attacks.isNotEmpty() && attacks.all { it.pitch in 0..127 && it.velocity in 1..127 }) { "没有可写入的 MIDI 音符。" }
@@ -474,39 +500,54 @@ internal class BasicScoreEditor(
     }
 
     /** Spends or restores time using adjacent rests, leaving other note starts and the bar boundary intact. */
-    internal fun updateDuration(address: BeatAddress, duration: Duration): Boolean = mutate("调整时值") { score ->
+    internal fun updateDuration(address: BeatAddress, duration: Duration, dots: Int = 0): Boolean = mutate("调整时值") { score ->
         val beat = editableBeat(score, address)
-        require(duration in EDITABLE_DURATIONS) { "请选择支持的时值。" }
-        require(isPlainRhythm(beat)) { "连音组、附点和装饰音的时值暂需保留。" }
-        val oldTicks = durationTicks(beat.duration)
-        val newTicks = durationTicks(duration)
-        if (newTicks == oldTicks) false else {
+        require(duration in EDITABLE_DURATIONS && dots in 0..2) { "请选择支持的时值。" }
+        require(!beat.isEmpty && ScoreRhythm.isRegular(beat)) { "请选择带普通时值的音符或休止符。" }
+        if (duration == beat.duration && beat.dots == dots.toDouble()) false else {
             val beats = beat.voice.beats
             val next = address.beat + 1
-            var remaining = oldTicks - newTicks
+            var remaining = ScoreRhythm.ticks(beat) - ScoreRhythm.ticks(duration, dots)
+            require(remaining <= 0 || !beat.notes.any { it.isTieOrigin }) {
+                "缩短会在延音中插入休止，请先取消延音。"
+            }
             var absorbed = 0
             while (remaining < 0 && next + absorbed < beats.length) {
                 val rest = beats[next + absorbed]
-                if (!rest.isRest || rest.isEmpty || !isPlainRhythm(rest) || rest.text?.isNotEmpty() == true ||
-                    rest.automations.length > 0 || rest.chordId != null || rest.hasWhammyBar) break
-                remaining += durationTicks(rest.duration)
+                if (!ScoreRhythm.canReplaceRest(rest)) break
+                remaining += ScoreRhythm.ticks(rest)
                 absorbed++
             }
             require(remaining >= 0) { "后面没有足够的休止时值，延长会挤占其他音符。" }
-            val rests = ArrayList<Beat>()
             val ids = nextElementIds(score)
-            for (value in EDITABLE_DURATIONS) {
-                val ticks = durationTicks(value)
-                while (remaining >= ticks) {
-                    rests.add(Beat().apply { id = ids.beat++; this.duration = value; isEmpty = false; voice = beat.voice })
-                    remaining -= ticks
-                }
-            }
-            require(remaining == 0) { "剩余时值无法拆成当前支持的休止符。" }
+            val rests = ScoreRhythm.rests(beat.voice, remaining) { ids.beat++ }
             beat.duration = duration
+            beat.dots = dots.toDouble()
             beats.splice(next.toDouble(), absorbed.toDouble(), rests)
             true
         }
+    }
+
+    internal fun splitTriplet(address: BeatAddress): Boolean = mutate("划分三连音") { score ->
+        val beat = editableBeat(score, address)
+        val duration = requireNotNull(ScoreRhythm.tripletDuration(beat)) {
+            "请选择未加附点、没有跨拍技法的普通音符或休止符来划分三连音。"
+        }
+        val ids = nextElementIds(score)
+        beat.duration = duration
+        beat.tupletNumerator = 3.0
+        beat.tupletDenominator = 2.0
+        val rests = List(2) {
+            Beat().apply {
+                id = ids.beat++
+                voice = beat.voice
+                this.duration = duration
+                tupletNumerator = 3.0
+                tupletDenominator = 2.0
+            }
+        }
+        beat.voice.beats.splice(address.beat + 1.0, 0.0, rests)
+        true
     }
 
     internal fun copyBars(from: BeatAddress, count: Int) {
@@ -574,17 +615,6 @@ internal class BasicScoreEditor(
         require(notes.none { note -> ScoreTechniques.connectedNotes(note).any { it !in notes } }) {
             "有延音、滑音、连奏或击勾弦跨出选区，请把连接的小节一起选中。"
         }
-    }
-
-    private fun isPlainRhythm(beat: Beat) = beat.graceType == GraceType.None && !beat.hasTuplet &&
-        beat.dots == 0.0 && beat.overrideDisplayDuration == null
-
-    // GP duration values count subdivisions of a whole note. Use a fixed exact
-    // grid here so even the shortest imported divisions can be validated.
-    private fun durationTicks(duration: Duration): Int = when (duration) {
-        Duration.QuadrupleWhole -> 1024
-        Duration.DoubleWhole -> 512
-        else -> 256 / duration.value.toInt()
     }
 
     private fun editableBeat(score: Score, address: BeatAddress): Beat {

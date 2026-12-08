@@ -103,6 +103,79 @@ class BasicScoreEditorTest {
         assertEquals(barCount, score.masterBars.length.toInt())
     }
 
+    @Test fun changesMeterAcrossTracksAndRejectsTruncatingAnAuthoredNote() {
+        val meter = ScoreStructure.Meter(6, 8)
+        var score = ScoreStructure.newScore("混合拍号", ScoreStructure.Instrument.STEEL, 100, Settings(), meter)
+        val editor = BasicScoreEditor(context, { score }, { changed, _, _ -> score = changed })
+        val first = BasicScoreEditor.BeatAddress(0, 0, 0, 0, 0)
+        assertEquals(2880.0, score.masterBars[0].calculateDuration(), 0.0)
+        assertTrue(editor.appendBar())
+        assertTrue(editor.addTrack(ScoreStructure.Instrument.PIANO))
+        assertTrue(editor.putFret(first, 6, 7))
+        val original = score.tracks[0].staves[0].bars[0].voices[0].beats[0].playbackDuration
+        assertTrue(editor.setBarMeter(0, ScoreStructure.Meter(5, 4)))
+        for (track in score.tracks) for (staff in track.staves) {
+            assertEquals(4800.0, staff.bars[0].voices[0].calculateDuration(), 0.0)
+            assertEquals(2880.0, staff.bars[1].voices[0].calculateDuration(), 0.0)
+        }
+        assertEquals(original, score.tracks[0].staves[0].bars[0].voices[0].beats[0].playbackDuration, 0.0)
+        val before = score
+        assertThrows(IllegalArgumentException::class.java) { editor.setBarMeter(0, ScoreStructure.Meter(1, 4)) }
+        assertSame(before, score)
+        assertTrue(editor.undo())
+        assertEquals(2880.0, score.masterBars[0].calculateDuration(), 0.0)
+        assertTrue(editor.redo())
+        val restored = ScoreLoader.loadScoreFromBytes(Uint8Array(ScoreExport.guitarProBytes(score).asUByteArray()), Settings())
+        assertEquals(listOf(5.0, 6.0), restored.masterBars.toList().map { it.timeSignatureNumerator })
+        assertEquals(listOf(4.0, 8.0), restored.masterBars.toList().map { it.timeSignatureDenominator })
+        assertEquals(7.0, first(restored).fret, 0.0)
+    }
+
+    @Test fun meterEditKeepsRecordingAnchorAtTheSameLocalTick() {
+        var score = demo()
+        val audio = score.backingTrack!!.rawAudioFile
+        val old = score.masterBars[0].calculateDuration()
+        ScoreRecording.putPoint(score, ScoreRecording.Point(0, 0, 0.5, 1200.0))
+        val editor = BasicScoreEditor(context, { score }, { changed, _, _ -> score = changed })
+        assertTrue(editor.setBarMeter(0, ScoreStructure.Meter(5, 4)))
+        val anchor = ScoreRecording.points(score).single { it.bar == 0 && it.timeMs == 1200.0 }
+        assertEquals(0.5 * old, anchor.position * score.masterBars[0].calculateDuration(), 0.00001)
+        assertSame(audio, score.backingTrack!!.rawAudioFile)
+    }
+
+    @Test fun dottedNotesAndNewTripletsKeepFollowingBeatsAndRoundTrip() {
+        var score = ScoreStructure.newScore("附点和三连音", ScoreStructure.Instrument.STEEL, 100, Settings())
+        val editor = BasicScoreEditor(context, { score }, { changed, _, _ -> score = changed })
+        val start = BasicScoreEditor.BeatAddress(0, 0, 0, 0, 0)
+        fun beats() = score.tracks[0].staves[0].bars[0].voices[0].beats.toList()
+        assertTrue(editor.updateDuration(start, Duration.Quarter))
+        assertTrue(editor.putFret(start, 6, 3))
+        assertTrue(editor.putFret(start.copy(beat = beats().lastIndex), 6, 7))
+        val laterStart = beats().last().playbackStart
+        assertTrue(editor.updateDuration(start, Duration.Quarter, 1))
+        assertEquals(1440.0, beats().first().playbackDuration, 0.0)
+        assertEquals(laterStart, beats().last().playbackStart, 0.0)
+        assertTrue(editor.updateDuration(start, Duration.Quarter, 2))
+        assertEquals(1680.0, beats().first().playbackDuration, 0.0)
+        assertEquals(laterStart, beats().last().playbackStart, 0.0)
+        val splitAt = beats().lastIndex
+        assertTrue(editor.splitTriplet(start.copy(beat = splitAt)))
+        assertTrue(editor.putFret(start.copy(beat = splitAt + 1), 6, 9))
+        val restored = ScoreLoader.loadScoreFromBytes(Uint8Array(ScoreExport.guitarProBytes(score).asUByteArray()), Settings())
+        val voice = restored.tracks[0].staves[0].bars[0].voices[0]
+        assertEquals(3840.0, voice.calculateDuration(), 0.0)
+        assertEquals(2.0, voice.beats[0].dots, 0.0)
+        val triplets = voice.beats.toList().drop(splitAt)
+        assertEquals(3, triplets.size)
+        assertTrue(triplets.all { it.tupletNumerator == 3.0 && it.tupletDenominator == 2.0 && it.duration == Duration.Eighth })
+        assertEquals(listOf(7.0, 9.0), triplets.flatMap { it.notes.toList() }.map { it.fret })
+        assertEquals(laterStart, triplets.first().playbackStart, 0.0)
+        assertTrue(editor.undo())
+        assertTrue(editor.undo())
+        assertFalse(beats().last().hasTuplet)
+        assertEquals(laterStart, beats().last().playbackStart, 0.0)
+    }
+
     @Test fun insertingAndDeletingBarsKeepsAuthoredNotesAndRecordingAnchors() {
         val bytes = InstrumentationRegistry.getInstrumentation().practiceScoreBytes()
         var score = ScoreLoader.loadScoreFromBytes(Uint8Array(bytes.asUByteArray()), Settings())

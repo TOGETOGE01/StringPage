@@ -19,6 +19,7 @@ import alphaTab.model.Voice
 import com.stringpage.app.rse.GpRseProperties
 import kotlin.math.exp
 import kotlin.math.ln
+import kotlin.math.roundToInt
 
 internal object ScoreStructure {
     const val MAX_VOICES = 4
@@ -32,6 +33,11 @@ internal object ScoreStructure {
     }
 
     data object RepeatEdit : TimingEdit {
+        override fun reverse() = this
+        override fun map(old: Int) = old
+    }
+
+    data object MeterEdit : TimingEdit {
         override fun reverse() = this
         override fun map(old: Int) = old
     }
@@ -70,6 +76,16 @@ internal object ScoreStructure {
         constructor(bar: MasterBar) : this(bar.isRepeatStart, bar.repeatCount.toInt(), bar.alternateEndings.toInt())
     }
 
+    data class Meter(val beats: Int, val unit: Int) {
+        init {
+            require(beats in 1..32 && unit in setOf(1, 2, 4, 8, 16, 32, 64)) {
+                "拍数请输入 1–32，分母可用 1、2、4、8、16、32 或 64。"
+            }
+        }
+        val ticks get() = beats * (ScoreRhythm.WHOLE_TICKS / unit)
+        override fun toString() = "$beats/$unit"
+    }
+
     enum class Instrument(val label: String, val program: Int, val pitches: List<Int>, val clefs: List<Clef> = listOf(Clef.G2)) {
         STEEL("钢弦木吉他", 25, listOf(64, 59, 55, 50, 45, 40)),
         NYLON("尼龙弦吉他", 24, STEEL.pitches),
@@ -81,12 +97,12 @@ internal object ScoreStructure {
         STRINGS("弦乐合奏", 48, emptyList())
     }
 
-    fun newScore(title: String, instrument: Instrument, bpm: Int, settings: Settings): Score {
+    fun newScore(title: String, instrument: Instrument, bpm: Int, settings: Settings, meter: Meter = Meter(4, 4)): Score {
         val score = Score().apply { this.title = title.trim() }
         require(score.title.isNotEmpty() && score.title.length <= 120) { "曲名请输入 1–120 个字符。" }
         val bar = MasterBar().apply {
-            timeSignatureNumerator = 4.0
-            timeSignatureDenominator = 4.0
+            timeSignatureNumerator = meter.beats.toDouble()
+            timeSignatureDenominator = meter.unit.toDouble()
         }
         score.addMasterBar(bar)
         setTempo(bar, bpm)
@@ -241,6 +257,52 @@ internal object ScoreStructure {
             }
         }
         return true
+    }
+
+    fun setMeter(score: Score, index: Int, meter: Meter, nextBeatId: () -> Double): Boolean {
+        require(index in 0 until score.masterBars.length.toInt()) { "请选择有效小节。" }
+        val bar = score.masterBars[index]
+        if (bar.timeSignatureNumerator == meter.beats.toDouble() && bar.timeSignatureDenominator == meter.unit.toDouble()) return false
+        require(!bar.isAnacrusis && !bar.isFreeTime) { "弱起或自由拍小节需保留原有拍号。" }
+        val oldTicks = bar.calculateDuration(false)
+        val newTicks = meter.ticks
+        require(oldTicks.isFinite() && oldTicks > 0.0) { "原拍号的时值无效。" }
+        if (newTicks.toDouble() != oldTicks) {
+            val anchors = bar.tempoAutomations.toList() + bar.syncPoints?.toList().orEmpty()
+            require(anchors.all { it.ratioPosition * oldTicks <= newTicks + 0.0001 } &&
+                bar.fermata?.entries()?.none { it.v0 >= newTicks } != false) {
+                "新拍号会截断本小节的速度标记、延长记号或录音同步点。"
+            }
+            for (track in score.tracks) for (staff in track.staves) for (voice in staff.bars[index].voices) {
+                if (voice.isEmpty) continue
+                resizeVoice(voice, newTicks, nextBeatId)
+            }
+            for (anchor in anchors) anchor.ratioPosition = (anchor.ratioPosition * oldTicks / newTicks).coerceIn(0.0, 1.0)
+        }
+        bar.timeSignatureNumerator = meter.beats.toDouble()
+        bar.timeSignatureDenominator = meter.unit.toDouble()
+        bar.timeSignatureCommon = false
+        bar.beamingRules = null
+        return true
+    }
+
+    private fun resizeVoice(voice: Voice, ticks: Int, nextBeatId: () -> Double) {
+        var keep = voice.beats.length.toInt()
+        var end = voice.calculateDuration().roundToInt()
+        if (voice.beats.singleOrNull()?.isFullBarRest == true) {
+            require(ScoreRhythm.canReplaceRest(voice.beats[0])) { "请先移除整小节休止符上的标记，再调整拍号。" }
+            keep = 0
+            end = 0
+        }
+        while (end > ticks && keep > 0) {
+            val rest = voice.beats[keep - 1]
+            require(ScoreRhythm.canReplaceRest(rest)) { "新拍号会截断音符或带标记的休止符，请先调整该小节。" }
+            end -= ScoreRhythm.ticks(rest)
+            keep--
+        }
+        require(end in 0..ticks) { "当前声部时值不完整，请先检查节奏。" }
+        val rests = ScoreRhythm.rests(voice, ticks - end, nextBeatId)
+        voice.beats.splice(keep.toDouble(), voice.beats.length - keep, rests)
     }
 
     fun setRepeatMarks(score: Score, index: Int, marks: RepeatMarks): Boolean {

@@ -40,6 +40,23 @@ internal class ReaderScoreOverlay(private val score: AlphaTabView) : View(score.
         invalidate()
     }
 
+    fun revealEditBeat(beat: Beat): Boolean {
+        val coordinates = coordinates() ?: return false
+        val viewport = score.findViewById<ScrollView>(net.alphatab.R.id.innerScroll) ?: return false
+        val bounds = coordinates.lookup.findBeats(beat)?.firstOrNull { it.beat === beat }?.visualBounds ?: return false
+        val center = coordinates.top + (bounds.y + bounds.h / 2) * coordinates.scale
+        val pad = minOf(22 * density, coordinates.clip.height() * 0.18f)
+        val top = coordinates.clip.top + pad
+        val bottom = coordinates.clip.bottom - pad
+        val delta = when {
+            center < top -> center - top
+            center > bottom -> center - bottom
+            else -> 0.0
+        }.roundToInt()
+        if (delta != 0) viewport.smoothScrollTo(viewport.scrollX, viewport.scrollY + delta)
+        return true
+    }
+
     fun measureAt(viewX: Float, viewY: Float): Int? {
         val coordinates = coordinates() ?: return null
         if (!coordinates.clip.contains(viewX.toInt(), viewY.toInt())) return null

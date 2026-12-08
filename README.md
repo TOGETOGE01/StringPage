@@ -4,7 +4,9 @@
 
 An Android Guitar Pro score reader, practice player, and touch editor for phones and tablets.
 
-当前源码版本：**1.39.9** · 最低系统：**Android 8.0 / API 26** · 项目代码：[MIT](LICENSE)
+当前源码版本：**1.39.10** · 最低系统：**Android 8.0 / API 26** · 项目代码：[MIT](LICENSE)
+
+1.39.10 加入谱面下方的触屏录入键盘，支持跨小节录入、和弦、双谱表、附点和三连音。[查看更新说明](docs/RELEASE_1.39.10.md)
 
 1.39.9 加入内嵌原曲快速对齐，并支持对照原谱、批量修正同页相同节奏问题。[查看更新说明](docs/RELEASE_1.39.9.md)
 
@@ -30,11 +32,11 @@ An Android Guitar Pro score reader, practice player, and touch editor for phones
 
 ## 下载与安装
 
-**[直接下载 StringPage 1.39.9 APK](https://github.com/TOGETOGE01/StringPage/releases/download/v1.39.9/StringPage-1.39.9.apk)** · [发布附件](https://github.com/TOGETOGE01/StringPage/releases/tag/v1.39.9) · [所有版本](https://github.com/TOGETOGE01/StringPage/releases)
+**[直接下载 StringPage 1.39.10 APK](https://github.com/TOGETOGE01/StringPage/releases/download/v1.39.10/StringPage-1.39.10.apk)** · [发布附件](https://github.com/TOGETOGE01/StringPage/releases/tag/v1.39.10) · [所有版本](https://github.com/TOGETOGE01/StringPage/releases)
 
 下载 `.apk` 文件到安卓设备安装，最低 Android 8.0。该安装包包含 ARM64、ARMv7、x86 和 x86_64，沿用项目发布签名。Release 页面中的 `Source code` 是源码压缩包，直接安装请选 APK 附件。
 
-SHA-256 为 `aeb8b5fd23e27ebdfd11a8667c146e92ddfa8226b743b30fd497b6a5c36ce06e`。可下载 [SHA-256 校验文件](https://github.com/TOGETOGE01/StringPage/releases/download/v1.39.9/SHA256-1.39.9.txt)。
+SHA-256 为 `ecdd3b4f93dcbe6e3423810eddbc07d638265a8b768e7c42ffa39bfe3aeb8ab4`。可下载 [SHA-256 校验文件](https://github.com/TOGETOGE01/StringPage/releases/download/v1.39.10/SHA256-1.39.10.txt)。
 
 **[下载 Strat-Guitar 电吉他音色库（.gp7bank，52.8 MiB）](https://github.com/TOGETOGE01/StringPage/releases/download/v1.35.0/Strat-Guitar.gp7bank)** · [音色库获取与导入指南](docs/USER_GUIDE.md#音色库管理与单音试听)
 
@@ -45,7 +47,7 @@ SHA-256 为 `aeb8b5fd23e27ebdfd11a8667c146e92ddfa8226b743b30fd497b6a5c36ce06e`�
 - **本地读谱**：读取 `.gp3`、`.gp4`、`.gp5`、`.gpx`、`.gp`，提供五线谱、六线谱、组合显示、声部切换、缩放和全屏。
 - **界面主题**：默认使用鸢尾。可从「更多 → 界面主题」切换暖陶、松林、海蓝、鸢尾和夜墨，选择会保存到本机。
 - **歌词**：歌词在原声部的谱线下方与对应节拍对齐。同时显示五线谱和六线谱时，歌词排在六线谱下方。
-- **触屏编辑**：点工具栏「编辑」后，可直接点音符或品位数字，修改音高、品位和技法。支持新建乐谱、编辑轨道与小节、撤销和恢复草稿。
+- **触屏编辑**：点工具栏「编辑」后，可直接修改音符、品位和技法，也可用谱面下方的键盘连续录入。支持新建乐谱、编辑轨道与小节、撤销和恢复草稿。
 - **录音与导出**：导入本地录音，使用波形校准同步点。可导出 GP 兼容副本、MIDI、WAV 合成混音和打印版 PDF。
 - **曲库管理**：批量导入、损坏文件反馈、最近打开的折叠与搜索、单项及批量移除记录。移除记录不会删除原始谱文件。
 - **内嵌录音**：播放 GP8 文件内已有的 Audio Track，支持暂停、跳转、保持音高的变速、小节循环与同步跟谱。

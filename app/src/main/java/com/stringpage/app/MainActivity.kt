@@ -163,6 +163,8 @@ open class MainActivity : AppCompatActivity() {
     private lateinit var scoreTools: LinearLayout
     private lateinit var scoreHost: FrameLayout
     private lateinit var scoreEntry: ScoreEntryPanel
+    private var editRevealPending = false
+    private var compactKeyboardVisible = false
     private val midiInputDelegate = lazy {
         MidiInputController(this,
             canCapture = { scoreEntry.isOpen && hasWindowFocus() && !loading && !playing },
@@ -300,6 +302,7 @@ open class MainActivity : AppCompatActivity() {
                 when {
                     previewRecordingOffset != null -> closeRecordingAlignment()
                     loopPicking -> cancelLoopPick()
+                    scoreEntry.closeKeyboard() -> Unit
                     practiceInline -> closePractice()
                     scoreEntry.isOpen -> setScoreEditing(false)
                     fullSheet -> { fullSheet = false; applyAdaptiveLayout(currentWidth) }
@@ -534,7 +537,10 @@ open class MainActivity : AppCompatActivity() {
         scoreOverlay = ReaderScoreOverlay(sheet)
         scoreFrame.addView(scoreOverlay, FrameLayout.LayoutParams(-1, -1))
         sheet.viewTreeObserver.addOnScrollChangedListener { scoreOverlay.invalidate() }
-        sheet.api.postRenderFinished.on { scoreOverlay.postInvalidateOnAnimation() }
+        sheet.api.postRenderFinished.on {
+            scoreOverlay.postInvalidateOnAnimation()
+            scoreOverlay.post(::revealPendingEditSelection)
+        }
         empty = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(AppUi.panel)
@@ -572,7 +578,8 @@ open class MainActivity : AppCompatActivity() {
         scoreEntry = ScoreEntryPanel(this, editor, { score }, { activeTrack }, { displayedBar - 1 },
             chooseMidi = ::chooseMidiInput,
             clearMidiGesture = { if (midiInputDelegate.isInitialized()) midiInput.clearGesture() },
-            exit = { setScoreEditing(false) }, selectionChanged = ::refreshEditOutline)
+            exit = { setScoreEditing(false) }, exportGp = { requestExport(ExportKind.GUITAR_PRO) },
+            revealSelection = ::requestEditSelectionReveal, selectionChanged = ::refreshEditOutline)
         workspace.addView(scoreEntry.view, LinearLayout.LayoutParams(-1, -2))
 
         inspector = ScrollView(this).apply { id = R.id.practice_panel; setBackgroundColor(AppUi.panel); isFillViewport = true; isVerticalScrollBarEnabled = false }
@@ -799,6 +806,7 @@ open class MainActivity : AppCompatActivity() {
     private fun updateReaderChrome() {
         val loaded = score != null
         val compact = currentHeight in 1..420
+        compactKeyboardVisible = compact && scoreEntry.isKeyboardOpen
         val wide = currentWidth >= 840 && !compact
         sidebar.visibility = if (wide && libraryPinned && !fullSheet) View.VISIBLE else View.GONE
         libraryToggle.visibility = if (loaded && wide && !fullSheet) View.VISIBLE else View.GONE
@@ -823,14 +831,15 @@ open class MainActivity : AppCompatActivity() {
         @Suppress("DEPRECATION")
         if (Build.VERSION.SDK_INT < 35) window.statusBarColor = headerColor
         updateHeaderActions(loaded)
-        practiceToggle.visibility = if (loaded && !fullSheet) View.VISIBLE else View.GONE
+        practiceToggle.visibility = if (loaded && !fullSheet && !compactKeyboardVisible) View.VISIBLE else View.GONE
         practiceToggle.contentDescription = if (inspector.visibility == View.VISIBLE) "收起练习面板" else "打开练习面板"
-        infoPanel.visibility = if (loaded && !fullSheet && !(compact && (currentWidth < 600 || currentHeight < 300))) View.VISIBLE else View.GONE
+        infoPanel.visibility = if (loaded && !fullSheet && !compactKeyboardVisible &&
+            !(compact && (currentWidth < 600 || currentHeight < 300))) View.VISIBLE else View.GONE
         fullScreen.visibility = if (loaded && (fullSheet || currentWidth >= 600)) View.VISIBLE else View.GONE
         editScoreButton.visibility = if (loaded && !loading && !fullSheet && !pdfReviewPlayback) View.VISIBLE else View.GONE
         voicesPanel.visibility = if (loaded) View.VISIBLE else View.GONE
         empty.getChildAt(0).visibility = if (!loaded && loading) View.INVISIBLE else View.VISIBLE
-        transport.visibility = if (loaded || loading || importing) View.VISIBLE else View.GONE
+        transport.visibility = if (!compactKeyboardVisible && (loaded || loading || importing)) View.VISIBLE else View.GONE
         status.visibility = if (loading || importing || showStatus) View.VISIBLE else View.GONE
         val gutter = if (fullSheet) 0 else if (wide) 16 else 6
         scoreHost.setPadding(dp(gutter), dp(if (fullSheet) 0 else 2), dp(gutter), dp(gutter))
@@ -865,7 +874,7 @@ open class MainActivity : AppCompatActivity() {
 
     private fun positionPracticePanel() {
         val docked = canDockPractice() && (practicePinned || practiceInline)
-        val shouldShow = score != null && !loopPicking && (docked || practiceInline)
+        val shouldShow = score != null && !loopPicking && !compactKeyboardVisible && (docked || practiceInline)
         val parent = if (docked) readerBody else readerWorkspace
         if (inspector.parent !== parent) {
             (inspector.parent as? LinearLayout)?.removeView(inspector)
@@ -927,6 +936,7 @@ open class MainActivity : AppCompatActivity() {
     private fun applyAdaptiveLayout(width: Int) {
         if (!::sidebar.isInitialized) return
         val compact=currentHeight in 1..420
+        scoreEntry.setCompact(compact)
         val oneLineInfo=width>=840 || (compact && width>=600)
         val oneLineTransport=width>=780 || (compact && width>=580)
         updateReaderChrome()
@@ -1161,6 +1171,7 @@ open class MainActivity : AppCompatActivity() {
         listOf(source, track, zoom, practiceToggle).forEach { it.isEnabled = score != null && !loading }
         alignRecording.isEnabled = ready
         moreButton.isEnabled = !loading
+        if (ready && editRevealPending) scoreOverlay.post(::revealPendingEditSelection)
     }
 
     private fun wirePlayer() {
@@ -1642,6 +1653,13 @@ open class MainActivity : AppCompatActivity() {
             contentDescription = "第一条轨道的乐器"
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, instruments.map { it.label })
         }
+        val meters = listOf(ScoreStructure.Meter(2, 4), ScoreStructure.Meter(3, 4), ScoreStructure.Meter(4, 4),
+            ScoreStructure.Meter(5, 4), ScoreStructure.Meter(6, 8), ScoreStructure.Meter(7, 8), ScoreStructure.Meter(12, 8))
+        val meter = Spinner(this).apply {
+            contentDescription = "初始拍号"
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, meters.map(ScoreStructure.Meter::toString))
+            setSelection(2)
+        }
         val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), 0, dp(20), dp(14))
@@ -1649,10 +1667,12 @@ open class MainActivity : AppCompatActivity() {
             addView(name)
             addView(text("速度（BPM）", 13f))
             addView(bpm)
+            addView(text("拍号", 13f))
+            addView(meter, LinearLayout.LayoutParams(-1, dp(48)))
             addView(text("第一条轨道", 13f))
             addView(instrument, LinearLayout.LayoutParams(-1, dp(48)))
         }
-        val dialog = AlertDialog.Builder(this).setTitle("新建乐谱").setView(form)
+        val dialog = AlertDialog.Builder(this).setTitle("新建乐谱").setView(ScrollView(this).apply { addView(form) })
             .setNegativeButton("取消", null).setPositiveButton("新建", null).create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
@@ -1664,10 +1684,11 @@ open class MainActivity : AppCompatActivity() {
                     bpm.error = "请输入 20–400。"
                 } else {
                     val chosen = instruments[instrument.selectedItemPosition.coerceAtLeast(0)]
+                    val initialMeter = meters[meter.selectedItemPosition]
                     dialog.dismiss()
                     guardDocumentChange {
                         loadFile({
-                            "$title.gp" to ScoreExport.guitarProBytes(ScoreStructure.newScore(title, chosen, tempo, sheet.settings))
+                            "$title.gp" to ScoreExport.guitarProBytes(ScoreStructure.newScore(title, chosen, tempo, sheet.settings, initialMeter))
                         }, null, newDocument = true)
                     }
                 }
@@ -2330,8 +2351,21 @@ open class MainActivity : AppCompatActivity() {
 
     private fun refreshEditOutline() {
         if (!::scoreEntry.isInitialized) return
+        if (compactKeyboardVisible != (currentHeight in 1..420 && scoreEntry.isKeyboardOpen)) updateReaderChrome()
         val selection = scoreEntry.resolvedSelection()?.takeIf { scoreEntry.isOpen }
+        if (selection == null) editRevealPending = false
         scoreOverlay.updateEditSelection(selection?.first, selection?.second)
+    }
+
+    private fun requestEditSelectionReveal() {
+        editRevealPending = true
+        scoreOverlay.post(::revealPendingEditSelection)
+    }
+
+    private fun revealPendingEditSelection() {
+        if (!editRevealPending || !::scoreEntry.isInitialized || !scoreEntry.isOpen || !play.isEnabled) return
+        val beat = scoreEntry.resolvedSelection()?.first ?: return
+        if (scoreOverlay.revealEditBeat(beat)) editRevealPending = false
     }
 
     private fun setReaderFollow(enabled: Boolean) {
@@ -2627,8 +2661,9 @@ open class MainActivity : AppCompatActivity() {
 
     private fun selectTrack(index: Int) {
         val loaded = score ?: return
-        if (scoreEntry.isOpen) scoreEntry.resetSelection()
-        activeTrack = index; sheet.tracks = listOf(loaded.tracks[index])
+        activeTrack = index
+        if (scoreEntry.isOpen) scoreEntry.resetSelection(selectFirst = true)
+        sheet.tracks = listOf(loaded.tracks[index])
         track.text = loaded.tracks[index].name.ifBlank { "声部 ${index + 1}" }
         updateDocumentSubtitle()
         refreshPanels()
