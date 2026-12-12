@@ -30,8 +30,6 @@ class ScoreTouchEntryIntegrationTest {
     @Test fun touchKeyboardWritesAcrossBarsAndBuildsAPianoChordOnTheLowerStaff() {
         val context = instrument.targetContext
         val fixture = File.createTempFile("touch-entry-", ".gp", context.cacheDir)
-        val drafts = DraftStore(context)
-        val previousDraft = if (drafts.exists()) drafts.read() else null
         val settings = Settings()
         var blank = ScoreStructure.newScore("触屏录入测试", ScoreStructure.Instrument.STEEL, 100, settings,
             ScoreStructure.Meter(1, 4))
@@ -39,7 +37,6 @@ class ScoreTouchEntryIntegrationTest {
         assertTrue(editor.appendBar())
         assertTrue(editor.addTrack(ScoreStructure.Instrument.PIANO))
         fixture.writeBytes(ScoreExport.guitarProBytes(blank))
-        drafts.delete()
         val activity = instrument.startActivitySync(Intent(Intent.ACTION_VIEW, Uri.fromFile(fixture), context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
         val sheet = ui { activity.findViewById<AlphaTabView>(R.id.score_view) }
@@ -101,7 +98,7 @@ class ScoreTouchEntryIntegrationTest {
             io.submit {}.get(10, TimeUnit.SECONDS)
             ui { activity.finish() }
             instrument.waitForIdleSync()
-            if (previousDraft != null) drafts.write(previousDraft) else drafts.delete()
+            activity.project?.saved?.let { ScoreProjects(context).remove(it) }
             fixture.delete()
         }
     }

@@ -4,7 +4,9 @@
 
 An Android Guitar Pro score reader, practice player, and touch editor for phones and tablets.
 
-当前源码版本：**1.39.10** · 最低系统：**Android 8.0 / API 26** · 项目代码：[MIT](LICENSE)
+当前源码版本：**2.0.0-alpha.1** · 最低系统：**Android 8.0 / API 26** · 项目代码：[MIT](LICENSE)
+
+2.0 开发版加入本机多工程、历史版本和 GP 导出回读检查。Debug 包显示为「弦页 2.0 开发版」，可与正式版并排安装，两个应用使用各自的曲库与工程。[本机工程使用说明](docs/USER_GUIDE.md#本机工程)
 
 1.39.10 加入谱面下方的触屏录入键盘，支持跨小节录入、和弦、双谱表、附点和三连音。[查看更新说明](docs/RELEASE_1.39.10.md)
 

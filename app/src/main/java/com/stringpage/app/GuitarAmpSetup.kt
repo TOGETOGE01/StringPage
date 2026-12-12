@@ -27,7 +27,7 @@ internal class GuitarAmpSetup(
     private val trackSlot: (Int) -> Int
 ) : Closeable {
     private val worker = Executors.newSingleThreadExecutor()
-    private val mixer = SynthAmpMix(activity.cacheDir) { activity.assets.open("sonivox.sf2").use { it.readBytes() } }
+    private val mixer = SynthAmpMix(activity.cacheDir) { SoundFontAsset.read(activity.assets.open("sonivox.sf2")) }
     private val store = activity.getSharedPreferences("practice-guitar-amps", Activity.MODE_PRIVATE)
     private val presets = GuitarPresetLibrary(activity.getSharedPreferences("guitar-tone-presets", Activity.MODE_PRIVATE))
     private var active: AtomicBoolean? = null

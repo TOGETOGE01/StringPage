@@ -34,6 +34,23 @@ internal class PreparedScoreTime(file: MidiFile) {
     fun scoreTimeAt(tick: Double) = timeAt(tick + tickShift)
     fun scoreTempoAt(tick: Double) = at(tick + tickShift).bpm
 
+    /** API positions are score ticks. MIDI renderers add a lead-in for notes before beat one. */
+    fun mediaTimeAt(tick: Double, map: MetronomeTimeMap, offsetMs: Double = 0.0): Double =
+        map.mediaAt(scoreTimeAt(tick)) + offsetMs
+
+    // When playing synthesized audio there is no live backing-track player. Reconstruct the
+    // recording clock from the written anchors, resolving each repeat to its own played visit.
+    fun recordingMap(visits: List<ScoreRecording.Visit>, points: List<ScoreRecording.Point>): MetronomeTimeMap {
+        val order = visits.associateBy { it.bar to it.occurrence }
+        val anchors = points.mapNotNull { point ->
+            val visit = order[point.bar to point.occurrence] ?: return@mapNotNull null
+            if (point.position !in 0.0..1.0 || point.timeMs < 0.0) return@mapNotNull null
+            val tick = visit.start + point.position * (visit.end - visit.start)
+            scoreTimeAt(tick) to point.timeMs
+        }.sortedBy { it.first }
+        return RecordingMetronomeMap(anchors.map { it.first }.toDoubleArray(), anchors.map { it.second }.toDoubleArray())
+    }
+
     fun tickAt(ms: Double): Double {
         val index = tempos.binarySearchBy(ms) { it.ms }
         val point = tempos[if (index >= 0) index else (-index - 2).coerceAtLeast(0)]

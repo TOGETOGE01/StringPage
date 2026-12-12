@@ -65,7 +65,8 @@ open class MainActivity : AppCompatActivity() {
         val score: Score, val label: String, val document: String?, val modified: Boolean, val reader: ReaderSession,
         val editSession: BasicScoreEditor.Session, val editing: Boolean, val selection: ScoreEntryPanel.Selection?,
         val practice: PlaybackControls.Snapshot, val tones: List<GuitarTone>,
-        val transientAmps: Map<Int, GuitarAmpSettings>, val trainer: ProgressivePractice.Session
+        val transientAmps: Map<Int, GuitarAmpSettings>, val trainer: ProgressivePractice.Session,
+        val project: WorkingProject?
     )
     internal data class ThemeRestart(val document: ThemeDocument?)
     internal class ThemeChangeModel : ViewModel() {
@@ -114,6 +115,8 @@ open class MainActivity : AppCompatActivity() {
     private lateinit var title: TextView
     private lateinit var subtitle: TextView
     private lateinit var draftIndicator: TextView
+    private lateinit var continueProject: Button
+    private lateinit var welcomeImport: Button
     private lateinit var source: Button
     private lateinit var alignRecording: Button
     private lateinit var alignmentPanel: LinearLayout
@@ -228,7 +231,9 @@ open class MainActivity : AppCompatActivity() {
     private var exportFormat: ExportKind? = null
     private var exportScore: Score? = null
     private var preparingExport: AtomicBoolean? = null
-    private val drafts by lazy { DraftStore(this) }
+    private val projects by lazy { ScoreProjects(this) }
+    internal var project: WorkingProject? = null
+        private set
     private val trainer = ProgressivePractice()
     private var mixChanged = false
     private lateinit var moreButton: Button
@@ -328,20 +333,25 @@ open class MainActivity : AppCompatActivity() {
             }
             return
         }
-        val initial = {
-            if (intent.action == Intent.ACTION_VIEW && intent.data != null) {
-                if(pendingReaderSession?.document!=intent.data.toString()) pendingReaderSession=null
-                openIncoming(intent)
-            }
-            else if(pendingReaderSession!=null) openUri(Uri.parse(pendingReaderSession!!.document))
-            else if (savedInstanceState?.getString("uri") != null) openUri(Uri.parse(savedInstanceState.getString("uri")))
+        val restoredProject = savedInstanceState?.getString("projectId")
+        if (restoredProject != null) {
+            withProjects({ projects.list().first { it.id == restoredProject } }) { openProject(it, false) }
+            return
         }
-        if (drafts.exists()) AlertDialog.Builder(this).setTitle("恢复未导出的修改")
-            .setMessage("发现本机草稿。可恢复继续编辑，或丢弃后打开文件。草稿仅保留当前模型支持的数据。")
-            .setPositiveButton("恢复草稿") { _, _ -> loadFile({ "恢复的草稿.gp" to drafts.read() }, null, true) }
-            .setNegativeButton("丢弃草稿") { _, _ -> io.execute { drafts.delete() }; initial() }
-            .setCancelable(false).show()
-        else initial()
+        if (DraftStore(this).exists()) {
+            withProjects({ projects.importLegacy() }) { imported ->
+                if (imported != null && !isFinishing && intent.action != Intent.ACTION_VIEW && score == null && !loading) {
+                    openProject(imported, false)
+                }
+            }
+        } else if (intent.action != Intent.ACTION_VIEW && pendingReaderSession == null) {
+            refreshProjectShortcut()
+        }
+        if (intent.action == Intent.ACTION_VIEW && intent.data != null) {
+            if (pendingReaderSession?.document != intent.data.toString()) pendingReaderSession = null
+            openIncoming(intent)
+        } else if (pendingReaderSession != null) openUri(Uri.parse(pendingReaderSession!!.document))
+        else if (savedInstanceState?.getString("uri") != null) openUri(Uri.parse(savedInstanceState.getString("uri")))
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -416,6 +426,7 @@ open class MainActivity : AppCompatActivity() {
         headerToolbar.addWeighted(brand, 1f, 48)
         headerToolbar.addWeighted(title, 1f, 48)
         draftIndicator = text("未导出", 11f, accent).apply {
+            setOnClickListener { showProjects() }
             maxLines = 1
             setPadding(dp(5), 0, dp(5), 0)
             visibility = View.GONE
@@ -453,6 +464,11 @@ open class MainActivity : AppCompatActivity() {
             background = AppUi.ripple(this@MainActivity, AppUi.railSurface, 9)
             AppUi.iconButton(this, "import", AppUi.railAccent, 16)
         }, LinearLayout.LayoutParams(-1, dp(48)))
+        if (!pdfPreview) library.addView(button("我的工程") { showProjects() }.apply {
+            setTextColor(AppUi.railInk)
+            background = AppUi.ripple(this@MainActivity, AppUi.railSurface, 9)
+            AppUi.iconButton(this, "file", AppUi.railAccent, 16)
+        }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(8) })
         library.addView(recentUi.section)
         voicesPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         voicesPanel.addView(divider(AppUi.railLine), LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(16) })
@@ -525,7 +541,8 @@ open class MainActivity : AppCompatActivity() {
             settings.display.barsPerRow = -1.0
             settings.notation.elements.set(alphaTab.NotationElement.ScoreTitle, false)
             settings.display.padding = alphaTab.collections.DoubleList().apply { push(20.0); push(24.0); push(20.0); push(24.0) }
-            settings.player.playerMode = PlayerMode.EnabledSynthesizer
+            // Wait until the document decides between a synthesizer and its embedded recording.
+            settings.player.playerMode = PlayerMode.Disabled
             settings.player.enableUserInteraction = true
             settings.player.scrollMode = alphaTab.ScrollMode.Continuous
             settings.player.scrollOffsetY = -18.0
@@ -565,9 +582,13 @@ open class MainActivity : AppCompatActivity() {
         welcome.addView(text("GP3、GP4、GP5、GPX、GP", 13f, muted).apply {
             gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(23))
         })
-        welcome.addView(button("导入 GP 文件", true) { pickFile() },
-            LinearLayout.LayoutParams(dp(284), dp(46)))
+        continueProject = button("继续编辑", true) {}.apply { visibility = View.GONE }
+        welcome.addView(continueProject, LinearLayout.LayoutParams(dp(284), dp(56)).apply { bottomMargin = dp(8) })
+        welcomeImport = button("导入 GP 文件", true) { pickFile() }
+        welcome.addView(welcomeImport, LinearLayout.LayoutParams(dp(284), dp(46)))
         if (!pdfPreview) welcome.addView(button("新建乐谱") { showNewScore() },
+            LinearLayout.LayoutParams(dp(284), dp(46)).apply { topMargin = dp(8) })
+        if (!pdfPreview) welcome.addView(button("我的工程") { showProjects() },
             LinearLayout.LayoutParams(dp(284), dp(46)).apply { topMargin = dp(8) })
         empty.addView(ScrollView(this).apply { isFillViewport = true; addView(welcome) }, LinearLayout.LayoutParams(-1, -1))
         scoreFrame.addView(empty, FrameLayout.LayoutParams(-1, -1))
@@ -816,7 +837,7 @@ open class MainActivity : AppCompatActivity() {
         recentHeader.visibility = if (libraryToggle.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         importHeader.visibility = if (loaded) View.GONE else View.VISIBLE
         title.visibility = if (loaded) View.VISIBLE else View.GONE
-        draftIndicator.visibility = if (loaded && modified) View.VISIBLE else View.GONE
+        draftIndicator.visibility = if (loaded && (modified || project != null)) View.VISIBLE else View.GONE
         brand.visibility = if (loaded) View.GONE else View.VISIBLE
         headerLogo.visibility = if (loaded) View.GONE else View.VISIBLE
         val headerColor = if (loaded) AppUi.panel else AppUi.rail
@@ -1217,7 +1238,7 @@ open class MainActivity : AppCompatActivity() {
             position.text = "${formatTime(e.currentTime)} / ${formatTime(duration)}"
             val requested=restoreRequestedTick
             val rewoundLeadIn = requested != null && liveAmp?.let { audio ->
-                val raw = preparedScoreTime?.timeAt(requested)?.plus(audio.syncOffsetMs)
+                val raw = preparedScoreTime?.mediaTimeAt(requested, MetronomeTimeMap.offset(audio.syncOffsetMs))
                 raw != null && audio.firstCueMs > 0 && audio.currentPositionMs < 1.0 &&
                     kotlin.math.abs(raw - audio.firstCueMs) < 1.0
             } == true
@@ -1468,12 +1489,16 @@ open class MainActivity : AppCompatActivity() {
         if (visits.isEmpty()) return
         closeRecordingAlignment()
         val tick = sheet.api.tickPosition
-        val time = if (audioMode && !preparedMode) embedded.currentPositionMs else null
+        val points = ScoreRecording.points(loaded)
+        val livePosition = if (audioMode && !preparedMode) embedded.currentPositionMs else null
+        val time = livePosition ?: preparedScoreTime?.let { clock ->
+            clock.mediaTimeAt(tick, clock.recordingMap(visits, points), savedRecordingOffset.toDouble())
+        } ?: 0.0
         pausePlayback()
         recordingDialog?.dismiss()
         recordingDialog = RecordingSyncDialog(this, file, visits, tick,
-            time ?: preparedScoreTime?.timeAt(tick) ?: 0.0, ScoreRecording.points(loaded), savedRecordingOffset != 0) { points, duration ->
-            if (score === loaded && editor.setRecordingPoints(points, visits, duration)) {
+            time, points, savedRecordingOffset != 0) { editedPoints, duration ->
+            if (score === loaded && editor.setRecordingPoints(editedPoints, visits, duration)) {
                 saveRecordingOffset(0)
                 embedded.applyRecordingOffset(0)
                 updateRecordingAlignmentButton()
@@ -1518,7 +1543,7 @@ open class MainActivity : AppCompatActivity() {
                         setReaderStatus("已导出 ${format.label}")
                         Toast.makeText(this, "已导出 ${format.label}", Toast.LENGTH_SHORT).show()
                         if (format == ExportKind.GUITAR_PRO && score === exportedScore) {
-                            modified = false; updateDocumentSubtitle(); discardRecoveryDraft()
+                            modified = false; updateDocumentSubtitle()
                         }
                     }
                 } catch (error: Exception) { runOnUiThread { if (!isDestroyed) showError("导出失败", error) } }
@@ -1698,16 +1723,13 @@ open class MainActivity : AppCompatActivity() {
     }
 
     private fun guardDocumentChange(action: () -> Unit) {
-        if (!modified) { action(); return }
-        AlertDialog.Builder(this).setTitle("修改尚未导出")
-            .setMessage("导出 GP 副本可保留当前修改。继续切换会丢弃当前草稿；取消可留在当前乐谱。")
-            .setPositiveButton("导出副本") { _, _ -> requestExport(ExportKind.GUITAR_PRO) }
-            .setNeutralButton("丢弃修改") { _, _ -> modified = false; discardRecoveryDraft(); action() }
-            .setNegativeButton("取消", null).show()
+        if (pdfPreview || !modified && project == null) { action(); return }
+        saveBeforeLeaving(action)
     }
 
-    private fun loadFile(read: () -> Pair<String, ByteArray>, uri: Uri?, recovered: Boolean = false, newDocument: Boolean = false) {
-        loadScore(uri, recovered, newDocument) {
+    private fun loadFile(read: () -> Pair<String, ByteArray>, uri: Uri?, newDocument: Boolean = false,
+                         opening: WorkingProject? = null) {
+        loadScore(uri, newDocument, opening = opening) {
             val (label, bytes) = read()
             require(bytes.size <= MAX_FILE) { "文件超过 128 MB，请先减小内嵌音频大小。" }
             val parsed = ScoreLoader.loadScoreFromBytes(Uint8Array(bytes.asUByteArray()), sheet.settings)
@@ -1725,7 +1747,7 @@ open class MainActivity : AppCompatActivity() {
     }
 
     private fun loadScore(
-        uri: Uri?, recovered: Boolean = false, newDocument: Boolean = false, retained: ThemeDocument? = null,
+        uri: Uri?, newDocument: Boolean = false, retained: ThemeDocument? = null, opening: WorkingProject? = null,
         read: () -> Pair<String, Score>
     ) {
         closeRecordingAlignment()
@@ -1745,7 +1767,7 @@ open class MainActivity : AppCompatActivity() {
                 val (label, parsed) = read()
                 val rawAudio = parsed.backingTrack?.rawAudioFile?.takeIf { it.length > 0 }
                 val lyrics = ScoreLyrics.trackIndexes(parsed)
-                val key = uri?.toString()
+                val key = uri?.toString() ?: opening?.source
                 val alignmentKey = if (rawAudio != null && key != null) RecordingAudio.alignmentKey(key, rawAudio) else null
                 val audioFile = rawAudio?.let { RecordingAudio.materialize(it, cacheDir) }
                 runOnUiThread {
@@ -1755,6 +1777,7 @@ open class MainActivity : AppCompatActivity() {
                     }
                     loading = false; loadingIndicator.visibility = View.GONE
                     val resume = retained?.reader?.copy(document = key ?: transientPlaybackKey)
+                        ?: opening?.let { projectPositions.read(it.id, key ?: transientPlaybackKey) }
                         ?: pendingReaderSession?.takeIf { it.document == key }
                     pendingReaderSession = resume
                     restoreRequestedTick=null
@@ -1762,7 +1785,8 @@ open class MainActivity : AppCompatActivity() {
                     score = parsed; fileLabel = label; documentKey=key
                     lyricTracks = lyrics
                     activeTrack=(resume?.track ?: 0).coerceIn(0,parsed.tracks.length.toInt()-1)
-                    modified = retained?.modified ?: (recovered || newDocument)
+                    project = retained?.project ?: opening
+                    modified = retained?.modified ?: (opening != null || newDocument)
                     restoreTick = null
                     trainer.stop()
                     if (retained == null) editor.reset(parsed) else editor.restoreSession(parsed, retained.editSession)
@@ -1772,7 +1796,6 @@ open class MainActivity : AppCompatActivity() {
                         trainer.restore(retained.trainer)
                         if (retained.transientAmps.isNotEmpty()) ampSetup.restoreTransientSettings(retained.transientAmps)
                     }
-                    if (!modified && !pdfPreview && retained == null) io.execute { drafts.delete() }
                     hasAudio = (parsed.backingTrack?.rawAudioFile?.length ?: 0.0) > 0.0
                     audioMode = hasAudio && (resume==null || resume.source=="embedded"); factoryMode = false
                     restoreAmpSource = resume?.source == "amp"
@@ -1822,9 +1845,10 @@ open class MainActivity : AppCompatActivity() {
                         else if (!pdfPreview) prefs.edit().remove("lastUri").apply()
                     }
                     refreshPanels()
-                    if (newDocument) {
-                        saveDraft()
-                        setScoreEditing(true)
+                    val creating = newDocument || opening != null && opening.saved == null
+                    if (creating) saveDraft()
+                    if (creating || opening?.edit == true) {
+                        setScoreEditing(true, keepSource = true)
                     }
                     if (retained?.editing == true) {
                         setScoreEditing(true, keepSource = true)
@@ -1881,22 +1905,25 @@ open class MainActivity : AppCompatActivity() {
         val timing = preparedScoreTime ?: return
         val audio = liveAmp
         if (audio == null) {
-            if (audioMode) embedded.metronomeEndMs = range?.let { recordingMetronomeMap?.mediaAt(timing.scoreTimeAt(it.endTick)) }
+            if (audioMode) embedded.metronomeEndMs = range?.let { loop ->
+                recordingMetronomeMap?.let { timing.mediaTimeAt(loop.endTick, it) }
+            }
             return
         }
+        val map = MetronomeTimeMap.offset(audio.syncOffsetMs)
         val end = range?.let {
             if (it.endTick >= sheet.api.endTick) audio.backingTrackDuration
-            else timing.timeAt(it.endTick) + audio.syncOffsetMs
+            else timing.mediaTimeAt(it.endTick, map)
         }
-        audio.setLoop(range?.let { timing.timeAt(it.startTick) + audio.syncOffsetMs }, end)
+        audio.setLoop(range?.let { timing.mediaTimeAt(it.startTick, map) }, end)
     }
 
     private fun recordingLoopPlayable(start: Double, end: Double, offset: Int): Boolean {
         if (offset == 0 || !audioMode || preparedMode || !embeddedReady) return true
         val time = preparedScoreTime ?: return true
         val map = recordingMetronomeMap ?: return true
-        val startMs = map.mediaAt(time.scoreTimeAt(start)) + offset
-        val endMs = map.mediaAt(time.scoreTimeAt(end)) + offset
+        val startMs = time.mediaTimeAt(start, map, offset.toDouble())
+        val endMs = time.mediaTimeAt(end, map, offset.toDouble())
         return startMs < embedded.backingTrackDuration && endMs > 0.0
     }
 
@@ -2093,7 +2120,7 @@ open class MainActivity : AppCompatActivity() {
             ThemeDocument(current, fileLabel, documentKey, modified, reader, editor.session(), scoreEntry.isOpen,
                 scoreEntry.saveSelection(), practice.snapshot(), practice.snapshotTones(),
                 if (ampSetupDelegate.isInitialized()) ampSetup.snapshotTransientSettings() else emptyMap(),
-                trainer.session())
+                trainer.session(), project)
         }
         themeChange.pending = ThemeRestart(retained)
         next.save(this)
@@ -2131,6 +2158,10 @@ open class MainActivity : AppCompatActivity() {
                     showReaderThemes(this@MainActivity, theme, ::changeTheme)
                 })
                 if (!importing && !pdfPreview) add(ReaderMenu.Action("新建乐谱", "edit") { showNewScore() })
+                if (!importing && !pdfPreview) {
+                    add(ReaderMenu.Action("我的工程", "library") { showProjects() })
+                    if (available) add(ReaderMenu.Action("保存版本", "file") { saveDraft(checkpoint = true) })
+                }
                 if (available) {
                     if (!pdfPreview) {
                         val recording = buildList {
@@ -2402,7 +2433,8 @@ open class MainActivity : AppCompatActivity() {
 
     private fun updateDocumentSubtitle() {
         val current = score ?: return
-        draftIndicator.visibility = if (modified) View.VISIBLE else View.GONE
+        draftIndicator.visibility = if (modified || project != null) View.VISIBLE else View.GONE
+        draftIndicator.text = project?.status ?: "未导出"
         val lyrics = when {
             activeTrack in lyricTracks -> "含歌词"
             lyricTracks.isNotEmpty() -> "歌词见声部列表"
@@ -2413,20 +2445,111 @@ open class MainActivity : AppCompatActivity() {
             .filter { it.isNotBlank() }.joinToString(" · ")
     }
 
-    private fun saveDraft() {
+    private val projectPositions by lazy { ProjectPositions(this) }
+
+    private fun rememberProjectPosition() {
+        val active = project ?: return
+        val reader = captureReaderSession(allowTransient = true) ?: return
+        projectPositions.save(active.id, reader)
+    }
+
+    private fun saveDraft(checkpoint: Boolean = false) {
         if (pdfPreview) return
         val current = score ?: return
+        val active = project ?: WorkingProject(documentKey).also { project = it }
+        val ticket = active.request()
+        val name = current.title.ifBlank { fileLabel.substringBeforeLast('.') }
+        updateDocumentSubtitle()
         io.execute {
-            try { drafts.write(ScoreExport.guitarProBytes(current)) }
-            catch (error: Exception) {
-                android.util.Log.w("StringPage", "Failed to write score recovery copy", error)
-                runOnUiThread { if (score === current && !isDestroyed) setReaderStatus("草稿写入失败，请导出副本保存修改。", prominent = true) }
+            val result = runCatching { active.write(projects, ticket, name, current, checkpoint) }
+            result.exceptionOrNull()?.let {
+                if (it !is Exception && it !is alphaTab.AlphaTabError) throw it
+            }
+            runOnUiThread {
+                if (isDestroyed || project !== active) return@runOnUiThread
+                updateDocumentSubtitle()
+                if (result.isFailure && (active.failure != null || checkpoint)) {
+                    setReaderStatus("工程保存失败，请重试或导出 GP 副本。", prominent = true)
+                    if (checkpoint) showError("保存版本失败", result.exceptionOrNull()!!)
+                } else if (checkpoint && result.isSuccess) {
+                    Toast.makeText(this, "已保存版本，可在「我的工程」中查看", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
 
-    private fun discardRecoveryDraft() {
-        if (!pdfPreview) io.execute { drafts.delete() }
+    private var leavingProject = false
+
+    private fun saveBeforeLeaving(action: () -> Unit) {
+        if (leavingProject) return
+        if (project == null || mixChanged || project?.failure != null) saveDraft()
+        val active = project ?: return
+        rememberProjectPosition()
+        if (active.ready) { action(); return }
+        leavingProject = true
+        setReaderStatus("正在保存本机工程…")
+        io.execute {
+            runOnUiThread {
+                leavingProject = false
+                if (isDestroyed || isFinishing || active !== project) return@runOnUiThread
+                if (active.ready) action()
+                else if (active.failure == null) saveBeforeLeaving(action)
+                else {
+                    val dialog = AlertDialog.Builder(this).setTitle("工程保存失败")
+                        .setMessage(active.failure?.message ?: "请检查本机可用空间，或导出 GP 副本。")
+                        .setPositiveButton("重试") { _, _ -> saveBeforeLeaving(action) }
+                        .setNegativeButton("取消", null)
+                    if (modified) dialog.setNeutralButton("导出 GP") { _, _ -> requestExport(ExportKind.GUITAR_PRO) }
+                    else dialog.setNeutralButton("继续离开") { _, _ -> action() }
+                    dialog.show()
+                }
+            }
+        }
+    }
+
+    private fun <T> withProjects(work: () -> T, done: (T) -> Unit) {
+        val token = generation
+        io.execute {
+            val result = runCatching(work)
+            runOnUiThread {
+                if (isDestroyed || isFinishing || generation != token) return@runOnUiThread
+                result.onSuccess(done).onFailure { showError("无法访问本机工程", it) }
+            }
+        }
+    }
+
+    private fun refreshProjectShortcut() {
+        if (score != null || pdfPreview) return
+        withProjects({ projects.list().maxByOrNull { it.savedAt } }) { latest ->
+            continueProject.visibility = if (latest == null) View.GONE else View.VISIBLE
+            welcomeImport.setTextColor(if (latest == null) AppUi.onAccent else ink)
+            welcomeImport.background = if (latest == null) AppUi.primaryAction(this, 10) else AppUi.ripple(this, AppUi.control, 10)
+            if (latest != null) {
+                continueProject.text = "继续编辑 · ${latest.title}"
+                continueProject.setOnClickListener { openProject(latest, false, edit = true) }
+            }
+        }
+    }
+
+    internal fun showProjects() {
+        if (loading || importing || pdfPreview) return
+        withProjects({ projects.list() }) { revisions ->
+            ProjectLibrary(this, project?.id, { revision, copy -> openProject(revision, copy) }) { revision ->
+                withProjects({ projects.remove(revision) }) {
+                    projectPositions.remove(revision.id)
+                    refreshProjectShortcut()
+                    showProjects()
+                }
+            }.show(revisions)
+        }
+    }
+
+    internal fun openProject(revision: ScoreProjects.Revision, copy: Boolean, edit: Boolean = false) {
+        if (loading || importing || pdfPreview) return
+        guardDocumentChange {
+            val opening = WorkingProject(revision.source, revision.takeUnless { copy }, edit = edit)
+            loadFile({ "${revision.title}.gp" to projects.read(revision) }, null, opening = opening)
+        }
     }
 
     private fun choosePrintExport() {
@@ -2519,7 +2642,7 @@ open class MainActivity : AppCompatActivity() {
                         ScorePrintExport.write(this, current, checkNotNull(print), it, cancel::get)
                     }
                     ExportKind.WAV -> ScoreWaveExport.write(current, sheet.settings, tones, amps, rendered,
-                        { assets.open("sonivox.sf2").use { it.readBytes() } }, cancel::get)
+                        { SoundFontAsset.read(assets.open("sonivox.sf2")) }, cancel::get)
                     else -> rendered.outputStream().use { ScoreExport.writeTo(current, checkNotNull(format.model), it) }
                 }
                 runOnUiThread {
@@ -2622,7 +2745,7 @@ open class MainActivity : AppCompatActivity() {
         closeRecordingAlignment()
         if (factorySetupDelegate.isInitialized()) factorySetup.cancel()
         if (ampSetupDelegate.isInitialized()) ampSetup.cancel()
-        val session=captureReaderSession()?.copy(source=if(useEmbedded && hasAudio) "embedded" else "synth")
+        val session=captureReaderSession(allowTransient = true)?.copy(source=if(useEmbedded && hasAudio) "embedded" else "synth")
         resumeAfterToneReload = null
         val externalWasReady = sheet.api.player?.output is IExternalMediaSynthOutput && sheet.api.isReadyForPlayback
         midiReady=false; pendingReaderSession=null; restoreRequestedTick=null
@@ -2829,6 +2952,7 @@ open class MainActivity : AppCompatActivity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        project?.id?.let { outState.putString("projectId", it) }
         captureReaderSession()?.let { outState.putBundle("readerSession",it.toBundle()) }
         exportFile?.let { outState.putString("exportPath", it.absolutePath) }
         exportFormat?.let { outState.putString("exportFormat", it.name) }
@@ -2861,6 +2985,7 @@ open class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        rememberProjectPosition()
         readerMenu.dismiss()
         if (::scoreEntry.isInitialized) scoreEntry.cancelMidiInput()
         if (resumeAfterToneReload != null) resumeAfterToneReload = false

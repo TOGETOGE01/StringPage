@@ -11,6 +11,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MediaMetronomeTest {
+    @Test fun loopAndCalibrationUseTheSameLeadInTempoBoundariesAndRepeatedPasses() {
+        val file = MidiFile()
+        AlphaSynthMidiFileHandler(file).apply {
+            addTempo(0.0, 120.0)
+            addTempo(1440.0, 60.0)
+            finishTrack(0.0, 4320.0)
+        }
+        file.tickShift = 480.0
+        val time = PreparedScoreTime(file)
+        val stems = MetronomeTimeMap.offset(100.0)
+        assertEquals(350.0, time.mediaTimeAt(0.0, stems), 0.001)
+        assertEquals(850.0, time.mediaTimeAt(960.0, stems), 0.001)
+        assertEquals(1850.0, time.mediaTimeAt(1920.0, stems), 0.001)
+        val visits = listOf(ScoreRecording.Visit(0, 0, 0.0, 1920.0), ScoreRecording.Visit(0, 1, 1920.0, 3840.0))
+        val points = listOf(ScoreRecording.Point(0, 1, 0.5, 5400.0), ScoreRecording.Point(0, 0, 0.0, 400.0))
+        val map = time.recordingMap(visits, points)
+        assertEquals(400.0, time.mediaTimeAt(0.0, map), 0.001)
+        assertEquals(1400.0, time.mediaTimeAt(960.0, map), 0.001)
+        assertEquals(5450.0, time.mediaTimeAt(2880.0, map, 50.0), 0.001)
+        assertEquals(3400.0, time.mediaTimeAt(1920.0, map), 0.001)
+        assertEquals(1750.0, map.scoreAt(3400.0), 0.001)
+    }
+
     @Test fun recordingClicksUseSyncAnchorsAndDropTheOldSeekInterval() {
         val map = RecordingMetronomeMap(doubleArrayOf(0.0, 2000.0), doubleArrayOf(250.0, 4250.0))
         val hits = mutableListOf<Float>()

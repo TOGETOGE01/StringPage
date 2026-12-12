@@ -85,15 +85,13 @@ class ReadingSessionIntegrationTest {
         val context = instrument.targetContext
         val originalTheme = ReaderTheme.read(context)
         val next = if (originalTheme == ReaderTheme.Night) ReaderTheme.Forest else ReaderTheme.Night
-        val drafts = DraftStore(context)
-        val previousDraft = if (drafts.exists()) drafts.read() else null
         val editorAccessor = MainActivity::class.java.getDeclaredMethod("getEditor").apply { isAccessible = true }
         fun editor() = editorAccessor.invoke(activity) as BasicScoreEditor
         try {
             val originalTitle = ui { api.score!!.title }
             ui { assertTrue(editor().updateMetadata("主题切换测试", api.score!!.artist)) }
             ready()
-            await("draft written") { drafts.exists() }
+            await("project written") { activity.project?.ready == true }
             ui {
                 selectSecondTrack()
                 activity.changeSpeed(0.73)
@@ -122,13 +120,70 @@ class ReadingSessionIntegrationTest {
             }
             ready()
             ui { assertEquals(originalTitle, api.score!!.title) }
-            // Drain the activity's draft writer before restoring the original test file.
+            // Wait for the undo to reach the same project after the theme restart.
             val io = MainActivity::class.java.getDeclaredField("io").apply { isAccessible = true }
                 .get(activity) as java.util.concurrent.ExecutorService
             io.submit {}.get(10, java.util.concurrent.TimeUnit.SECONDS)
         } finally {
             originalTheme.save(context)
-            if (previousDraft != null) drafts.write(previousDraft) else drafts.delete()
+            activity.project?.saved?.let { ScoreProjects(context).remove(it) }
+        }
+    }
+
+    @Test fun multipleLocalProjectsReopenAfterSourceRemovalAndRestorePracticeSettings() {
+        val context = instrument.targetContext
+        val projects = ScoreProjects(context)
+        val accessor = MainActivity::class.java.getDeclaredMethod("getEditor").apply { isAccessible = true }
+        val ids = mutableSetOf<String>()
+        fun rename(title: String) {
+            ui {
+                assertTrue((accessor.invoke(activity) as BasicScoreEditor).updateMetadata(title, "弦页测试"))
+                ids.add(activity.project!!.id)
+            }
+        }
+        try {
+            rename("练习甲")
+            ready()
+            ui {
+                selectSecondTrack()
+                activity.changeSpeed(0.73)
+                assertTrue(activity.applyLoopRange(4, 6))
+                api.tickPosition = 12800.0
+            }
+            await("first project positioned") { kotlin.math.abs(api.tickPosition - 12800) < 20 }
+            ui { activity.openUri(Uri.fromFile(file)) }
+            await("opened original") { activity.project == null && api.score?.title != "练习甲" }
+            ready()
+            rename("练习乙")
+            val first = projects.list().first { it.id == ids.first() }
+            // Switch straight after the edit, before the autosave worker reports completion.
+            ui { activity.openProject(first, false) }
+            await("first project restored") { activity.project?.id == first.id && api.score?.title == "练习甲" }
+            ready()
+            await("loop, track, speed and position") {
+                api.tracks[0].index == 1.0 && api.isLooping && kotlin.math.abs(api.playbackSpeed - 0.73) < 0.001 &&
+                    kotlin.math.abs(api.tickPosition - 12800) < 20
+            }
+            assertTrue(file.delete())
+            val second = projects.list().first { it.id == ids.last() }
+            assertNotEquals(first.id, second.id)
+            ui { activity.openProject(second, false) }
+            await("second project independent of original") { api.score?.title == "练习乙" }
+            ready()
+            recreate()
+            ui {
+                assertEquals(second.id, activity.project!!.id)
+                assertEquals("练习乙", api.score!!.title)
+            }
+            ui { activity.openProject(first, true) }
+            await("fork ready") { activity.project?.ready == true && activity.project!!.id !in ids }
+            ids.add(ui { activity.project!!.id })
+            assertEquals(3, ids.size)
+            assertTrue(projects.list().contains(first))
+            assertTrue(projects.list().contains(second))
+        } finally {
+            projects.list().filter { it.id in ids }.distinctBy { it.id }.forEach(projects::remove)
+            ids.forEach { ProjectPositions(context).remove(it) }
         }
     }
 

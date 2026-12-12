@@ -5,6 +5,7 @@ package com.stringpage.app
 import alphaTab.Settings
 import alphaTab.core.ecmaScript.Uint8Array
 import alphaTab.exporter.Gp7Exporter
+import alphaTab.importer.ScoreLoader
 import alphaTab.midi.AlphaSynthMidiFileHandler
 import alphaTab.midi.EndOfTrackEvent
 import alphaTab.midi.MidiFile
@@ -17,6 +18,7 @@ import alphaTab.model.BackingTrack
 import alphaTab.model.JsonConverter
 import alphaTab.model.Score
 import java.io.OutputStream
+import java.nio.ByteBuffer
 
 /**
  * Serializes the score model, independently of player speed, loop range, visible tracks and
@@ -38,8 +40,26 @@ object ScoreExport {
     }
 
     /** Keeps embedded recording bytes and sync points represented by the imported score model. */
-    fun guitarProBytes(score: Score): ByteArray = com.stringpage.app.rse.GpPlayingStyleExport.restore(
-        score, Gp7Exporter().export(snapshot(score, true)).bytes())
+    fun guitarProBytes(score: Score): ByteArray {
+        val copy = snapshot(score, true)
+        // GPIF references these objects by ID across the whole score. Independent imports can
+        // reuse IDs, so writing them as-is aliases bars and voices on the next open.
+        var barId = 0.0
+        var voiceId = 0.0
+        var beatId = 0.0
+        var noteId = 0.0
+        for (track in copy.tracks) for (staff in track.staves) for (bar in staff.bars) {
+            bar.id = barId++
+            for (voice in bar.voices) {
+                voice.id = voiceId++
+                for (beat in voice.beats) {
+                    beat.id = beatId++
+                    for (note in beat.notes) note.id = noteId++
+                }
+            }
+        }
+        return com.stringpage.app.rse.GpPlayingStyleExport.restore(score, Gp7Exporter().export(copy).bytes())
+    }
 
     /** Exports the full score at its authored tempo, leaving practice settings out of the file. */
     fun midiBytes(score: Score): ByteArray {
@@ -85,7 +105,47 @@ object ScoreExport {
 
     /** Writes to a CreateDocument/contentResolver stream without closing or flushing that stream. */
     fun writeTo(score: Score, format: Format, output: OutputStream) {
-        output.write(encode(score, format))
+        val bytes = encode(score, format)
+        if (format == Format.GUITAR_PRO) verifyGp(score, bytes)
+        output.write(bytes)
+    }
+
+    /** Run before opening the Android save picker. Keep autosaves off this second parser pass. */
+    internal fun verifyGp(original: Score, bytes: ByteArray) {
+        require(bytes.size in 1..MainActivity.MAX_FILE) { "GP 副本超过 128 MB，请缩小内嵌录音后重试。" }
+        val copy = ScoreLoader.loadScoreFromBytes(Uint8Array(bytes.asUByteArray()), Settings())
+        require(copy.tracks.length == original.tracks.length && copy.masterBars.length == original.masterBars.length) {
+            "GP 回读时声部或小节数量发生变化，请保留本机工程。"
+        }
+        for ((trackIndex, track) in original.tracks.withIndex()) {
+            val restored = copy.tracks[trackIndex]
+            require(track.staves.length == restored.staves.length) { "第 ${trackIndex + 1} 个声部的谱表数量发生变化。" }
+            for ((index, staff) in track.staves.withIndex()) {
+                val other = restored.staves[index]
+                require(staff.bars.length == other.bars.length) { "第 ${trackIndex + 1} 个声部的小节数量发生变化。" }
+                for ((barIndex, bar) in staff.bars.withIndex()) {
+                    val before = bar.voices.sumOf { voice -> voice.beats.sumOf { it.notes.length.toInt() } }
+                    val after = other.bars[barIndex].voices.sumOf { voice -> voice.beats.sumOf { it.notes.length.toInt() } }
+                    require(before == after) { "第 ${trackIndex + 1} 声部第 ${barIndex + 1} 小节回读后音符数量有变化。" }
+                }
+            }
+        }
+        val audio = original.backingTrack?.rawAudioFile
+        if (audio != null && audio.length > 0.0) {
+            val restored = copy.backingTrack?.rawAudioFile
+            require(restored != null && audio.byteView() == restored.byteView()) {
+                "GP 回读时内嵌录音不一致，请保留本机工程。"
+            }
+        }
+        val order = compareBy<ScoreRecording.Point>({ it.bar }, { it.occurrence }, { it.position })
+        val expected = ScoreRecording.points(original).sortedWith(order)
+        val actual = ScoreRecording.points(copy).sortedWith(order)
+        require(expected.size == actual.size && expected.indices.all { index ->
+            val a = expected[index]
+            val b = actual[index]
+            a.bar == b.bar && a.occurrence == b.occurrence && kotlin.math.abs(a.position - b.position) < 0.0001 &&
+                kotlin.math.abs(a.timeMs - b.timeMs) <= 1.0
+        }) { "GP 回读时录音同步点有变化，请保留本机工程。" }
     }
 
     fun limitations(format: Format): List<String> = when (format) {
@@ -112,6 +172,8 @@ object ScoreExport {
         } else null
         return copy
     }
+
+    private fun Uint8Array.byteView() = ByteBuffer.wrap(buffer.asByteArray(), byteOffset.toInt(), length.toInt())
 
     private fun Uint8Array.bytes(): ByteArray = buffer.asByteArray()
         .copyOfRange(byteOffset.toInt(), (byteOffset + length).toInt())

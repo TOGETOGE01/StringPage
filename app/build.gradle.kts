@@ -138,7 +138,49 @@ abstract class AlphaTabReaderMetronomeVisitor : AsmClassVisitorFactory<Instrumen
         }
 }
 
+// alphaTab 1.8.4 copies the entire asset through an expanding output stream, toByteArray()
+// and another Arrays.copyOf(). Keep its worker and resource selection, replace only that callback.
+abstract class AlphaTabSoundFontVisitor : AsmClassVisitorFactory<InstrumentationParameters.None> {
+    override fun isInstrumentable(classData: ClassData) =
+        classData.className == "alphaTab.platform.android.AndroidUiFacade"
+
+    override fun createClassVisitor(classContext: ClassContext, nextClassVisitor: ClassVisitor): ClassVisitor =
+        object : ClassVisitor(Opcodes.ASM9, nextClassVisitor) {
+            private var replaced = false
+
+            override fun visitMethod(
+                access: Int, name: String, descriptor: String, signature: String?, exceptions: Array<out String>?
+            ): MethodVisitor? {
+                val method = super.visitMethod(access, name, descriptor, signature, exceptions)
+                if (name != "createWorkerPlayer\$lambda\$0") return method
+                val facade = "alphaTab/platform/android/AndroidUiFacade"
+                check(!replaced && access and Opcodes.ACC_STATIC != 0 &&
+                    descriptor == "(L$facade;LalphaTab/platform/worker/AlphaSynthWebWorkerApi;)Lkotlin/Unit;")
+                replaced = true
+                method.visitCode()
+                method.visitVarInsn(Opcodes.ALOAD, 0)
+                method.visitMethodInsn(Opcodes.INVOKESPECIAL, facade, "openDefaultSoundFont", "()Ljava/io/InputStream;", false)
+                method.visitVarInsn(Opcodes.ALOAD, 1)
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "com/stringpage/app/SoundFontAsset", "load",
+                    "(Ljava/io/InputStream;LalphaTab/synth/IAlphaSynth;)V", false)
+                method.visitFieldInsn(Opcodes.GETSTATIC, "kotlin/Unit", "INSTANCE", "Lkotlin/Unit;")
+                method.visitInsn(Opcodes.ARETURN)
+                method.visitMaxs(2, 2)
+                method.visitEnd()
+                return null
+            }
+
+            override fun visitEnd() {
+                check(replaced) { "Unexpected alphaTab 1.8.4 soundfont loader" }
+                super.visitEnd()
+            }
+        }
+}
+
 androidComponents.onVariants { variant ->
+    variant.instrumentation.transformClassesWith(
+        AlphaTabSoundFontVisitor::class.java, InstrumentationScope.ALL
+    ) {}
     variant.instrumentation.transformClassesWith(
         AlphaTabPlaybackSpeedVisitor::class.java, InstrumentationScope.ALL
     ) {}
@@ -158,8 +200,8 @@ android {
         applicationId = "com.stringpage.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 69
-        versionName = "1.39.10"
+        versionCode = 70
+        versionName = "2.0.0-alpha.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64") }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }
@@ -181,6 +223,7 @@ android {
     }
     buildTypes {
         getByName("debug") {
+            applicationIdSuffix = ".dev"
             signingConfigs.findByName("localRelease")?.let { signingConfig = it }
         }
         getByName("release") {
