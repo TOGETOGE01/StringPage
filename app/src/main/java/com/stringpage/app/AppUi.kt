@@ -91,6 +91,15 @@ object AppUi {
                 canvas.drawPath(p, paint)
             }
             when (name) {
+                "search" -> { canvas.drawCircle(10f, 10f, 6.5f, paint); line(15f, 15f, 21f, 21f) }
+                "add" -> { line(4f, 12f, 20f, 12f); line(12f, 4f, 12f, 20f) }
+                "sort" -> { line(3f, 6f, 21f, 6f); line(3f, 12f, 16f, 12f); line(3f, 18f, 11f, 18f) }
+                "star", "starred" -> {
+                    if (name == "starred") paint.style = Paint.Style.FILL_AND_STROKE
+                    path(12f, 2.5f, 15f, 8.6f, 22f, 9.6f, 17f, 14.5f, 18.2f, 21f, 12f, 18f,
+                        5.8f, 21f, 7f, 14.5f, 2f, 9.6f, 9f, 8.6f, close = true)
+                    paint.style = Paint.Style.STROKE
+                }
                 "play" -> { paint.style = Paint.Style.FILL; path(8f, 5f, 19f, 12f, 8f, 19f, close = true); paint.style = Paint.Style.STROKE }
                 "pause" -> { line(9f, 6f, 9f, 18f); line(15f, 6f, 15f, 18f) }
                 "restart" -> { line(5f, 6f, 5f, 18f); path(18f, 6f, 8f, 12f, 18f, 18f, close = true) }

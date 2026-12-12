@@ -17,7 +17,8 @@ class RecentScoresUi(
     private val context: Context,
     private val library: RecentLibrary,
     private val onOpen: (Uri) -> Unit,
-    private val onImport: () -> Unit
+    private val onImport: () -> Unit,
+    private val onChanged: () -> Unit = {}
 ) {
     private fun dp(value: Int) = AppUi.dp(context, value)
     private val preview = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; id = R.id.recent_list }
@@ -79,21 +80,18 @@ class RecentScoresUi(
             if (detail && entry.fileName.isNotBlank()) { text = "${entry.name}\n${entry.fileName}"; maxLines = 2 }
         }
         addView(open, LinearLayout.LayoutParams(0, dp(if (detail) 64 else 48), 1f))
-        if (detail) addView(action("") { remove(setOf(entry.uri)) }.apply {
+        addView(action("") { remove(setOf(entry.uri)) }.apply {
             contentDescription = "移除记录 ${entry.name} ${entry.fileName}"; tooltipText = "移除记录"
             background = AppUi.ripple(context, Color.TRANSPARENT, 8)
-            AppUi.iconButton(this, "trash", AppUi.muted, 16)
+            AppUi.iconButton(this, "trash", if (detail) AppUi.muted else AppUi.railMuted, 16)
             compoundDrawablePadding = 0; setPadding(dp(12), 0, dp(12), 0)
         }, LinearLayout.LayoutParams(dp(48), dp(48)))
     }
 
     private fun remove(uris: Set<String>) {
         library.remove(uris)
-        // Drop only persisted read grants owned by these bookmarks. Source files are never touched.
-        uris.forEach { uri ->
-            try { context.contentResolver.releasePersistableUriPermission(Uri.parse(uri), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            catch (_: SecurityException) { /* A transient or already released grant needs no cleanup. */ }
-        }
+        // The catalog still owns the document permission after removing a history entry.
+        onChanged()
         refresh()
         Toast.makeText(context, "已移除 ${uris.size} 条记录，原文件保留。", Toast.LENGTH_SHORT).show()
     }

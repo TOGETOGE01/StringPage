@@ -10,6 +10,8 @@ import android.os.SystemClock
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.EditText
 import android.widget.TextView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -68,6 +70,46 @@ class RecentImportIntegrationTest {
             assertSame(current, api.score)
             assertTrue(activity.findViewById<Button>(R.id.play_pause).isEnabled)
             assertEquals(priorCount + 2, RecentLibrary(prefs).entries().size)
+        }
+    }
+
+    @Test fun switchingScoresKeepsThePracticeSessionAndLibrarySearchFindsTheOriginalFile() {
+        val first = instrument.practiceScoreUri()
+        val second = Uri.fromFile(gp("other-document.gp"))
+        val store = RecentLibrary(prefs)
+        val positions = ProjectPositions(context)
+        fun ready() = activity.findViewById<Button>(R.id.play_pause).isEnabled
+        try {
+            ui { activity.openUri(first) }
+            await("first score") { ready() }
+            val item = store.catalog().single()
+            assertTrue(item.bars > 3 && item.tracks > 0 && item.bpm > 0)
+            ui {
+                activity.changeSpeed(.75)
+                assertTrue(activity.applyLoopRange(2, 3))
+            }
+            await("first loop") { api.isLooping && api.playbackRange != null }
+            ui { activity.openUri(second) }
+            await("second score") { ready() && prefs.getString("lastUri", "") == second.toString() }
+            ui { activity.showHome() }
+            val home = ui { activity.findViewById<LibraryHome>(R.id.library_home) }
+            await("home") { home.isShown && home.findViewById<EditText>(R.id.library_search) != null }
+            val list = ui {
+                home.findViewById<EditText>(R.id.library_search).setText(item.fileName)
+                home.findViewById<ListView>(R.id.library_rows)
+            }
+            await("filtered library") { list.count == 2 && list.childCount == 2 }
+            ui { list.performItemClick(list.getChildAt(1), 1, 1L) }
+            await("restored loop") { ready() && api.isLooping && api.playbackRange != null &&
+                prefs.getString("lastUri", "") == first.toString() }
+            ui {
+                assertEquals(.75, api.playbackSpeed, .001)
+                assertEquals(2, store.catalog().size)
+                assertFalse(home.isShown)
+            }
+        } finally {
+            positions.remove("library:$first")
+            positions.remove("library:$second")
         }
     }
 

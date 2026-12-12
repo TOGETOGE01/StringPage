@@ -1,5 +1,8 @@
 <resources>
     <item name="recent_toggle" type="id" />
+    <item name="library_home" type="id" />
+    <item name="library_search" type="id" />
+    <item name="library_rows" type="id" />
     <item name="recent_list" type="id" />
     <item name="manage_recents" type="id" />
     <item name="recent_search" type="id" />

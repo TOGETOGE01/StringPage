@@ -43,8 +43,14 @@ class GpDocumentReader(private val context: Context) {
         val (label, bytes) = read(uri, true)
         val score = ScoreLoader.loadScoreFromBytes(Uint8Array(bytes.asUByteArray()), Settings())
         require(score.tracks.length > 0 && score.masterBars.length > 0) { "文件中没有可读取的乐谱。" }
-        return RecentLibrary.Entry(uri.toString(), score.title.ifBlank { label.substringBeforeLast('.') }.take(512), label)
+        return entry(uri, label, score)
     }
+
+    fun entry(uri: Uri, label: String, score: alphaTab.model.Score) = RecentLibrary.Entry(
+        uri.toString(), score.title.ifBlank { label.substringBeforeLast('.') }.take(512), label,
+        score.artist.trim().take(512), score.masterBars.length.toInt(), score.tracks.length.toInt(),
+        score.tempo.toInt()
+    )
 
     companion object { private val EXTENSIONS = setOf("gp", "gpx", "gp3", "gp4", "gp5", "gtp") }
 }

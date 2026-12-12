@@ -81,6 +81,28 @@ class ReadingSessionIntegrationTest {
     @After fun close() {
         ui { activity.finish() };instrument.waitForIdleSync();file.delete()
     }
+    @Test fun changingThemeFromLibraryStaysOnHomeAndBackReturnsToTheSameScore() {
+        val context = instrument.targetContext
+        val originalTheme = ReaderTheme.read(context)
+        val next = if (originalTheme == ReaderTheme.Night) ReaderTheme.Forest else ReaderTheme.Night
+        val name = ui { api.score!!.title }
+        try {
+            ui {
+                activity.changeSpeed(.75)
+                activity.showHome()
+            }
+            recreate { activity.changeTheme(next) }
+            ui {
+                val library = activity.findViewById<LibraryHome>(R.id.library_home)
+                assertTrue(library.isShown)
+                activity.onBackPressedDispatcher.onBackPressed()
+                assertFalse(library.isShown)
+                assertEquals(name, api.score!!.title)
+                assertEquals(.75, api.playbackSpeed, .001)
+            }
+        } finally { originalTheme.save(context) }
+    }
+
     @Test fun changingThemeRetainsTheOpenDraftUndoAndPracticePosition() {
         val context = instrument.targetContext
         val originalTheme = ReaderTheme.read(context)

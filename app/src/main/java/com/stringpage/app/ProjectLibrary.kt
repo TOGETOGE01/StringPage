@@ -82,7 +82,11 @@ internal class ProjectLibrary(
         dialog.show()
     }
 
-    private fun options(library: AlertDialog, history: List<ScoreProjects.Revision>, current: Boolean) {
+    fun showOptions(history: List<ScoreProjects.Revision>) {
+        if (history.isNotEmpty()) options(null, history, history.first().id == activeId)
+    }
+
+    private fun options(library: AlertDialog?, history: List<ScoreProjects.Revision>, current: Boolean) {
         val latest = history.first()
         val actions = mutableListOf("历史版本", "另存为新工程")
         if (!current) actions.add("删除工程")
@@ -98,14 +102,14 @@ internal class ProjectLibrary(
                         .setItems(labels.toTypedArray()) { _, index ->
                             AlertDialog.Builder(context).setTitle("将这个版本另存为新工程？")
                                 .setMessage(history[index].title + "\n" + timestamp(history[index]))
-                                .setPositiveButton("另存并打开") { _, _ -> library.dismiss(); open(history[index], true) }
+                                .setPositiveButton("另存并打开") { _, _ -> library?.dismiss(); open(history[index], true) }
                                 .setNegativeButton("取消", null).show()
                         }.setNegativeButton("返回", null).show()
                 }
-                1 -> { library.dismiss(); open(latest, true) }
+                1 -> { library?.dismiss(); open(latest, true) }
                 2 -> AlertDialog.Builder(context).setTitle("删除「${latest.title}」？")
                     .setMessage("本机工程及其 ${history.size} 个版本将被删除。原始乐谱和已导出的文件会保留。")
-                    .setPositiveButton("删除") { _, _ -> library.dismiss(); remove(latest) }
+                    .setPositiveButton("删除") { _, _ -> library?.dismiss(); remove(latest) }
                     .setNegativeButton("取消", null).show()
             }
         }.show()

@@ -68,7 +68,7 @@ open class MainActivity : AppCompatActivity() {
         val transientAmps: Map<Int, GuitarAmpSettings>, val trainer: ProgressivePractice.Session,
         val project: WorkingProject?
     )
-    internal data class ThemeRestart(val document: ThemeDocument?)
+    internal data class ThemeRestart(val document: ThemeDocument?, val libraryVisible: Boolean)
     internal class ThemeChangeModel : ViewModel() {
         var pending: ThemeRestart? = null
         fun consume(): ThemeRestart? = pending.also { pending = null }
@@ -115,14 +115,14 @@ open class MainActivity : AppCompatActivity() {
     private lateinit var title: TextView
     private lateinit var subtitle: TextView
     private lateinit var draftIndicator: TextView
-    private lateinit var continueProject: Button
-    private lateinit var welcomeImport: Button
+    private lateinit var home: LibraryHome
+    private lateinit var readerStack: LinearLayout
+    private var homeOpen = false
     private lateinit var source: Button
     private lateinit var alignRecording: Button
     private lateinit var alignmentPanel: LinearLayout
     private lateinit var alignmentValue: TextView
     private lateinit var status: TextView
-    private lateinit var empty: LinearLayout
     private lateinit var play: Button
     private lateinit var track: Button
     private lateinit var loop: Button
@@ -255,7 +255,7 @@ open class MainActivity : AppCompatActivity() {
         get() = readerPanels.getBoolean("practice", true)
         set(value) { readerPanels.edit().putBoolean("practice", value).apply() }
     private val library by lazy { RecentLibrary(prefs) }
-    private val recentUi by lazy { RecentScoresUi(this, library, this::openUri, this::pickFile) }
+    private val recentUi by lazy { RecentScoresUi(this, library, this::openUri, this::pickFile, this::refreshHome) }
     private val readerMenu by lazy { ReaderMenu(this) }
     private val documentReader by lazy { GpDocumentReader(this) }
     private var importing = false
@@ -305,6 +305,7 @@ open class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
+                    homeOpen && score != null -> closeHome()
                     previewRecordingOffset != null -> closeRecordingAlignment()
                     loopPicking -> cancelLoopPick()
                     scoreEntry.closeKeyboard() -> Unit
@@ -316,8 +317,10 @@ open class MainActivity : AppCompatActivity() {
             }
         })
         if (themeRestart != null) {
+            if (themeRestart.document == null) refreshHome()
             themeRestart.document?.let { retained ->
-                loadScore(retained.document?.let(Uri::parse), retained = retained) { retained.label to retained.score }
+                loadScore(retained.document?.let(Uri::parse), retained = retained,
+                    returnHome = themeRestart.libraryVisible) { retained.label to retained.score }
             }
             return
         }
@@ -344,9 +347,8 @@ open class MainActivity : AppCompatActivity() {
                     openProject(imported, false)
                 }
             }
-        } else if (intent.action != Intent.ACTION_VIEW && pendingReaderSession == null) {
-            refreshProjectShortcut()
         }
+        if (intent.action != Intent.ACTION_VIEW && pendingReaderSession == null) refreshHome()
         if (intent.action == Intent.ACTION_VIEW && intent.data != null) {
             if (pendingReaderSession?.document != intent.data.toString()) pendingReaderSession = null
             openIncoming(intent)
@@ -416,7 +418,7 @@ open class MainActivity : AppCompatActivity() {
             setTextColor(AppUi.railInk)
             AppUi.iconButton(this, icon, AppUi.railMuted)
         }
-        recentHeader = headerAction("曲库", "library") { showRecents() }
+        recentHeader = headerAction("曲库", "library") { if (pdfPreview) showRecents() else showHome() }
         headerToolbar.addView(recentHeader)
         libraryToggle = headerAction("", "library") { libraryPinned = !libraryPinned; applyAdaptiveLayout(currentWidth) }.apply {
             id = R.id.reader_library_toggle
@@ -449,7 +451,8 @@ open class MainActivity : AppCompatActivity() {
         headerToolbar.addView(practiceToggle, LinearLayout.LayoutParams(dp(48), dp(48)))
         moreButton = headerAction("更多", "more") { showMore() }.apply { id = R.id.more_actions }
         headerToolbar.addView(moreButton)
-        root.addView(headerToolbar, LinearLayout.LayoutParams(-1, dp(60)))
+        readerStack = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        readerStack.addView(headerToolbar, LinearLayout.LayoutParams(-1, dp(60)))
         val body = row().apply { gravity = Gravity.TOP; setBackgroundColor(paper) }.also { readerBody = it }
         val workspace = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(paper) }.also { readerWorkspace = it }
         sidebar = ScrollView(this).apply {
@@ -458,7 +461,11 @@ open class MainActivity : AppCompatActivity() {
         }
         val library = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(17), dp(14), dp(17), dp(20)) }
         library.addView(divider(AppUi.railLine), LinearLayout.LayoutParams(-1, dp(1)))
-        library.addView(text("曲库", 18f, AppUi.railInk).apply { typeface = AppUi.medium }, LinearLayout.LayoutParams(-1, dp(50)))
+        library.addView(text("曲库首页", 18f, AppUi.railInk).apply {
+            typeface = AppUi.medium
+            setCompoundDrawables(null, null, AppUi.icon(this@MainActivity, "chevron", AppUi.railInk, 18), null)
+            setOnClickListener { showHome() }
+        }, LinearLayout.LayoutParams(-1, dp(50)))
         library.addView(button("导入 GP 文件") { pickFile() }.apply {
             setTextColor(AppUi.railInk)
             background = AppUi.ripple(this@MainActivity, AppUi.railSurface, 9)
@@ -558,40 +565,6 @@ open class MainActivity : AppCompatActivity() {
             scoreOverlay.postInvalidateOnAnimation()
             scoreOverlay.post(::revealPendingEditSelection)
         }
-        empty = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(AppUi.panel)
-        }
-        val welcome = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
-            setPadding(dp(16), dp(24), dp(16), dp(24))
-        }
-        welcome.addView(ImageView(this).apply {
-            if (theme == ReaderTheme.Iris) {
-                setImageResource(R.mipmap.ic_launcher)
-                setPadding(dp(14), dp(7), dp(14), dp(7))
-            } else {
-                setImageDrawable(AppUi.icon(this@MainActivity, "score", accent, 48))
-                setPadding(dp(23), dp(15), dp(23), dp(15))
-            }
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-            background = AppUi.surface(this@MainActivity, AppUi.selected, 24)
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LinearLayout.LayoutParams(dp(98), dp(84)).apply { bottomMargin = dp(22) })
-        welcome.addView(text("打开乐谱", 34f).apply { gravity = Gravity.CENTER; typeface = AppUi.display })
-        welcome.addView(text("GP3、GP4、GP5、GPX、GP", 13f, muted).apply {
-            gravity = Gravity.CENTER; setPadding(0, dp(8), 0, dp(23))
-        })
-        continueProject = button("继续编辑", true) {}.apply { visibility = View.GONE }
-        welcome.addView(continueProject, LinearLayout.LayoutParams(dp(284), dp(56)).apply { bottomMargin = dp(8) })
-        welcomeImport = button("导入 GP 文件", true) { pickFile() }
-        welcome.addView(welcomeImport, LinearLayout.LayoutParams(dp(284), dp(46)))
-        if (!pdfPreview) welcome.addView(button("新建乐谱") { showNewScore() },
-            LinearLayout.LayoutParams(dp(284), dp(46)).apply { topMargin = dp(8) })
-        if (!pdfPreview) welcome.addView(button("我的工程") { showProjects() },
-            LinearLayout.LayoutParams(dp(284), dp(46)).apply { topMargin = dp(8) })
-        empty.addView(ScrollView(this).apply { isFillViewport = true; addView(welcome) }, LinearLayout.LayoutParams(-1, -1))
-        scoreFrame.addView(empty, FrameLayout.LayoutParams(-1, -1))
         loadingIndicator = ProgressBar(this).apply { visibility = View.GONE }
         scoreFrame.addView(loadingIndicator, FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER))
         scoreHost.addView(scoreFrame, FrameLayout.LayoutParams(-1, -1))
@@ -724,7 +697,7 @@ open class MainActivity : AppCompatActivity() {
         }, LinearLayout.LayoutParams(-1, dp(48)))
         inspector.addView(practice)
         body.addView(inspector, LinearLayout.LayoutParams(dp(236), -1))
-        root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
+        readerStack.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
         transport = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = AppUi.surface(this@MainActivity, AppUi.panel, 0)
@@ -786,7 +759,18 @@ open class MainActivity : AppCompatActivity() {
         }
         timeline.addView(followButton, 0, LinearLayout.LayoutParams(dp(48), dp(48)))
         bottomContent.addView(controls); transport.addView(bottomContent)
-        root.addView(transport)
+        readerStack.addView(transport)
+        homeOpen = !pdfPreview
+        home = LibraryHome(this, this.library, ::openLibraryScore, { revision ->
+            if (project?.id == revision.id) {
+                closeHome()
+                if (!scoreEntry.isOpen) setScoreEditing(true, keepSource = true)
+            } else openProject(revision, false, edit = true)
+        }, ::forgetLibraryScore, { recentUi.refresh() }, ::pickFile, ::showNewScore, ::showRecents, ::manageProjects, ::showMore, ::closeHome)
+        root.addView(FrameLayout(this).apply {
+            addView(readerStack, FrameLayout.LayoutParams(-1, -1))
+            addView(home, FrameLayout.LayoutParams(-1, -1))
+        }, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
         WindowCompat.getInsetsController(window, root).apply {
             isAppearanceLightStatusBars = false
@@ -859,7 +843,15 @@ open class MainActivity : AppCompatActivity() {
         fullScreen.visibility = if (loaded && (fullSheet || currentWidth >= 600)) View.VISIBLE else View.GONE
         editScoreButton.visibility = if (loaded && !loading && !fullSheet && !pdfReviewPlayback) View.VISIBLE else View.GONE
         voicesPanel.visibility = if (loaded) View.VISIBLE else View.GONE
-        empty.getChildAt(0).visibility = if (!loaded && loading) View.INVISIBLE else View.VISIBLE
+        val inLibrary = homeOpen && (!loading || importing)
+        readerStack.visibility = if (inLibrary) View.INVISIBLE else View.VISIBLE
+        home.visibility = if (inLibrary) View.VISIBLE else View.GONE
+        if (inLibrary) {
+            statusInset.setBackgroundColor(AppUi.panel)
+            WindowCompat.getInsetsController(window, home).isAppearanceLightStatusBars = !theme.dark
+            @Suppress("DEPRECATION")
+            if (Build.VERSION.SDK_INT < 35) window.statusBarColor = AppUi.panel
+        }
         transport.visibility = if (!compactKeyboardVisible && (loaded || loading || importing)) View.VISIBLE else View.GONE
         status.visibility = if (loading || importing || showStatus) View.VISIBLE else View.GONE
         val gutter = if (fullSheet) 0 else if (wide) 16 else 6
@@ -1581,6 +1573,7 @@ open class MainActivity : AppCompatActivity() {
 
     private fun openPdf(uri: Uri? = null) {
         if (loading || importing) return
+        if (homeOpen) refreshHome()
         pausePlayback()
         startActivity(Intent(this, com.stringpage.app.pdf.PdfConvertActivity::class.java).apply {
             data = uri
@@ -1656,6 +1649,7 @@ open class MainActivity : AppCompatActivity() {
     private fun finishBatchUi() {
         batchDialog?.dismiss(); batchDialog = null; batchCancellation = null
         importing = false; loading = false; loadingIndicator.visibility = View.GONE
+        refreshHome()
         setControlsReady(score != null && sheet.api.isReadyForPlayback && (!audioMode || embeddedReady))
     }
 
@@ -1723,13 +1717,14 @@ open class MainActivity : AppCompatActivity() {
     }
 
     private fun guardDocumentChange(action: () -> Unit) {
+        if (project == null && !pdfPreview) rememberProjectPosition()
         if (pdfPreview || !modified && project == null) { action(); return }
         saveBeforeLeaving(action)
     }
 
     private fun loadFile(read: () -> Pair<String, ByteArray>, uri: Uri?, newDocument: Boolean = false,
-                         opening: WorkingProject? = null) {
-        loadScore(uri, newDocument, opening = opening) {
+                         opening: WorkingProject? = null, fromLibrary: Boolean = false) {
+        loadScore(uri, newDocument, opening = opening, fromLibrary = fromLibrary) {
             val (label, bytes) = read()
             require(bytes.size <= MAX_FILE) { "文件超过 128 MB，请先减小内嵌音频大小。" }
             val parsed = ScoreLoader.loadScoreFromBytes(Uint8Array(bytes.asUByteArray()), sheet.settings)
@@ -1748,8 +1743,10 @@ open class MainActivity : AppCompatActivity() {
 
     private fun loadScore(
         uri: Uri?, newDocument: Boolean = false, retained: ThemeDocument? = null, opening: WorkingProject? = null,
+        fromLibrary: Boolean = false, returnHome: Boolean = false,
         read: () -> Pair<String, Score>
     ) {
+        if (homeOpen) home.hideInput()
         closeRecordingAlignment()
         recordingDialog?.dismiss()
         recordingDialog = null
@@ -1779,6 +1776,7 @@ open class MainActivity : AppCompatActivity() {
                     val resume = retained?.reader?.copy(document = key ?: transientPlaybackKey)
                         ?: opening?.let { projectPositions.read(it.id, key ?: transientPlaybackKey) }
                         ?: pendingReaderSession?.takeIf { it.document == key }
+                        ?: if (fromLibrary && key != null) projectPositions.read("library:$key", key) else null
                     pendingReaderSession = resume
                     restoreRequestedTick=null
                     restoreBarPosition=null
@@ -1835,13 +1833,17 @@ open class MainActivity : AppCompatActivity() {
                     sheet.api.updateSettings()
                     bindEmbeddedOutput()
                     if (audioMode && audioFile != null) prepareEmbedded(audioFile)
-                    empty.visibility = View.GONE
+                    homeOpen = false
+                    updateReaderChrome()
                     inlineFrom.setText("1"); inlineTo.setText(parsed.masterBars.length.toInt().toString())
                     displayedBar = 1
                     barCounter.text = "小节 1 / ${parsed.masterBars.length.toInt()}"
                     sheet.tracks = listOf(parsed.tracks[activeTrack])
                     if (retained == null) {
-                        if (uri != null) { saveRecent(uri, title.text.toString()); prefs.edit().putString("lastUri", uri.toString()).apply() }
+                        if (uri != null) {
+                            library.addBatch(listOf(documentReader.entry(uri, label, parsed)))
+                            prefs.edit().putString("lastUri", uri.toString()).remove("lastProject").remove("lastBar").apply()
+                        }
                         else if (!pdfPreview) prefs.edit().remove("lastUri").apply()
                     }
                     refreshPanels()
@@ -1854,6 +1856,11 @@ open class MainActivity : AppCompatActivity() {
                         setScoreEditing(true, keepSource = true)
                         scoreEntry.restoreSelection(retained.selection)
                     }
+                    if (returnHome) {
+                        homeOpen = true
+                        updateReaderChrome()
+                        refreshHome()
+                    }
                 }
             } catch (e: Throwable) {
                 if (e !is Exception && e !is alphaTab.AlphaTabError) throw e
@@ -1862,6 +1869,7 @@ open class MainActivity : AppCompatActivity() {
                     loading = false; loadingIndicator.visibility = View.GONE
                     setControlsReady(score != null && sheet.api.isReadyForPlayback)
                     setReaderStatus("导入失败。请选择完整的 GP 文件。", prominent = true)
+                    refreshHome()
                     showError("无法打开乐谱", e)
                 }
             }
@@ -2122,14 +2130,14 @@ open class MainActivity : AppCompatActivity() {
                 if (ampSetupDelegate.isInitialized()) ampSetup.snapshotTransientSettings() else emptyMap(),
                 trainer.session(), project)
         }
-        themeChange.pending = ThemeRestart(retained)
+        themeChange.pending = ThemeRestart(retained, homeOpen)
         next.save(this)
         recreate()
     }
 
-    private fun showMore() {
+    private fun showMore(anchor: View = moreButton) {
         if (loading) return
-        val available = score != null
+        val available = score != null && !homeOpen
         val sections = buildList {
             if (available) {
                 val shortcuts = buildList {
@@ -2153,6 +2161,7 @@ open class MainActivity : AppCompatActivity() {
                 )))
             }
             val other = buildList {
+                if (available && !pdfPreview) add(ReaderMenu.Action("曲库首页", "library") { showHome() })
                 if (available && !pdfPreview) add(ReaderMenu.Action("导入 GP 文件", "import") { pickFile() })
                 add(ReaderMenu.Action("界面主题", "theme", theme.label, enabled = preparingExport == null) {
                     showReaderThemes(this@MainActivity, theme, ::changeTheme)
@@ -2193,7 +2202,7 @@ open class MainActivity : AppCompatActivity() {
             }
             add(ReaderMenu.Section("文件与应用", other))
         }
-        readerMenu.show(moreButton, sections)
+        readerMenu.show(anchor, sections)
     }
 
     private fun applyEditedScore(next: Score, description: String, edit: ScoreStructure.Edit?) {
@@ -2448,9 +2457,16 @@ open class MainActivity : AppCompatActivity() {
     private val projectPositions by lazy { ProjectPositions(this) }
 
     private fun rememberProjectPosition() {
-        val active = project ?: return
+        if (pdfPreview || score == null || loading) return
+        val active = project
         val reader = captureReaderSession(allowTransient = true) ?: return
-        projectPositions.save(active.id, reader)
+        if (active != null) {
+            projectPositions.save(active.id, reader)
+            prefs.edit().putString("lastProject", active.id).apply()
+        } else if (documentKey != null && documentKey == prefs.getString("lastUri", null)) {
+            projectPositions.save("library:$documentKey", reader)
+            prefs.edit().putInt("lastBar", displayedBar).apply()
+        }
     }
 
     private fun saveDraft(checkpoint: Boolean = false) {
@@ -2468,6 +2484,7 @@ open class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (isDestroyed || project !== active) return@runOnUiThread
                 updateDocumentSubtitle()
+                if (homeOpen && result.isSuccess) refreshHome()
                 if (result.isFailure && (active.failure != null || checkpoint)) {
                     setReaderStatus("工程保存失败，请重试或导出 GP 副本。", prominent = true)
                     if (checkpoint) showError("保存版本失败", result.exceptionOrNull()!!)
@@ -2518,29 +2535,70 @@ open class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun refreshProjectShortcut() {
-        if (score != null || pdfPreview) return
-        withProjects({ projects.list().maxByOrNull { it.savedAt } }) { latest ->
-            continueProject.visibility = if (latest == null) View.GONE else View.VISIBLE
-            welcomeImport.setTextColor(if (latest == null) AppUi.onAccent else ink)
-            welcomeImport.background = if (latest == null) AppUi.primaryAction(this, 10) else AppUi.ripple(this, AppUi.control, 10)
-            if (latest != null) {
-                continueProject.text = "继续编辑 · ${latest.title}"
-                continueProject.setOnClickListener { openProject(latest, false, edit = true) }
-            }
+    private fun refreshHome() {
+        if (!homeOpen || pdfPreview) return
+        val uri = prefs.getString("lastUri", null)
+        val state = uri?.let { projectPositions.read("library:$it", it) }
+        val hint = if (state != null) buildList {
+            val bar = prefs.getInt("lastBar", 0)
+            if (bar > 0) add("第 ${bar} 小节")
+            add("声部 ${state.track + 1}")
+            add("${(state.speed * 100).toInt()}%")
+        }.joinToString("  ·  ") else ""
+        home.refresh(score != null, uri, prefs.getString("lastProject", null), hint)
+        withProjects({ projects.list() }) { home.setProjects(it) }
+    }
+
+    internal fun showHome() {
+        if (loading || importing || pdfPreview || homeOpen) return
+        pausePlayback()
+        scoreEntry.closeKeyboard()
+        rememberProjectPosition()
+        homeOpen = true
+        updateReaderChrome()
+        refreshHome()
+    }
+
+    private fun closeHome() {
+        if (score == null || loading) return
+        home.hideInput()
+        homeOpen = false
+        updateReaderChrome()
+    }
+
+    private fun openLibraryScore(entry: RecentLibrary.Entry) {
+        if (loading || importing) return
+        if (score != null && project == null && documentKey == entry.uri) {
+            closeHome()
+            return
+        }
+        val uri = Uri.parse(entry.uri)
+        guardDocumentChange {
+            loadFile({ documentReader.read(uri) }, uri, fromLibrary = true)
         }
     }
 
-    internal fun showProjects() {
+    private fun forgetLibraryScore(uri: String) {
+        projectPositions.remove("library:$uri")
+        runCatching { contentResolver.releasePersistableUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        recentUi.refresh()
+    }
+
+
+    internal fun showProjects() = manageProjects(null)
+
+    private fun manageProjects(selectedId: String?) {
         if (loading || importing || pdfPreview) return
         withProjects({ projects.list() }) { revisions ->
-            ProjectLibrary(this, project?.id, { revision, copy -> openProject(revision, copy) }) { revision ->
+            val manager = ProjectLibrary(this, project?.id, { revision, copy -> openProject(revision, copy) }) { revision ->
                 withProjects({ projects.remove(revision) }) {
                     projectPositions.remove(revision.id)
-                    refreshProjectShortcut()
-                    showProjects()
+                    refreshHome()
+                    if (selectedId == null) showProjects()
                 }
-            }.show(revisions)
+            }
+            if (selectedId == null) manager.show(revisions)
+            else manager.showOptions(revisions.filter { it.id == selectedId })
         }
     }
 
@@ -2936,9 +2994,6 @@ open class MainActivity : AppCompatActivity() {
         setReaderStatus("循环已关闭")
     }
 
-    private fun saveRecent(uri: Uri, name: String) {
-        library.addBatch(listOf(RecentLibrary.Entry(uri.toString(), name, fileLabel)))
-    }
 
     private fun showRecents() {
         if (!importing) recentUi.show()
@@ -2969,6 +3024,7 @@ open class MainActivity : AppCompatActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (homeOpen) return super.onKeyDown(keyCode, event)
         if (currentFocus is EditText) return super.onKeyDown(keyCode, event)
         if (scoreEntry.handleKey(keyCode, event)) return true
         if (keyCode == KeyEvent.KEYCODE_SPACE || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {

@@ -43,6 +43,37 @@ class RecentLibraryTest {
         assertTrue(library.entries().isEmpty())
     }
 
+    @Test fun clearingLegacyHistoryKeepsCatalogAndOrganizationUntilExplicitRemoval() {
+        prefs.edit().putString("recent", """[{"uri":"content://a","name":"Old"}]""")
+            .putString("lastUri", "content://a").commit()
+        val uri = "content://a"
+        library.clear()
+        assertTrue(library.entries().isEmpty())
+        assertEquals(uri, library.catalog().single().uri)
+        assertNull(prefs.getString("lastUri", null))
+        library.toggleFavorite(uri)
+        assertTrue(library.savePlaylist("  独奏 ", include = uri))
+        assertFalse(library.savePlaylist("独奏"))
+        assertFalse(library.savePlaylist(" "))
+        assertTrue(library.savePlaylist("练习"))
+        assertTrue(library.savePlaylist("周一", previous = "独奏"))
+        library.setMembership(uri, setOf("周一", "练习"))
+        val updated = RecentLibrary.Entry(uri, "New", "test.gp", "Guitar", 8, 3, 114)
+        library.addBatch(listOf(updated))
+        library.remove(setOf(uri))
+        val reloaded = RecentLibrary(prefs)
+        assertEquals(updated, reloaded.catalog().single())
+        assertEquals(setOf(uri), reloaded.favorites())
+        assertEquals(listOf("周一", "练习"), reloaded.playlists().map { it.name })
+        assertTrue(reloaded.playlists().all { it.members == setOf(uri) })
+        reloaded.deletePlaylist("周一")
+        assertEquals(setOf(uri), reloaded.playlists().single().members)
+        reloaded.remove(setOf(uri), fromCatalog = true)
+        assertTrue(library.catalog().isEmpty())
+        assertTrue(library.favorites().isEmpty())
+        assertTrue(library.playlists().single().members.isEmpty())
+    }
+
     @Test fun importsBeyondTwelveRemainOrderedAndReimportsDoNotDuplicate() {
         val entries = (1..25).map { RecentLibrary.Entry("content://test/$it", "Score $it", "$it.gp") }
         library.addBatch(entries + entries[0])
