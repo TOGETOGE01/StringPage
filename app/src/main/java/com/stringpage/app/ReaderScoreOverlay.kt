@@ -25,6 +25,62 @@ internal class ReaderScoreOverlay(private val score: AlphaTabView) : View(score.
     private var pendingStart: Int? = null
     private var editBeat: Beat? = null
     private var editNote: Note? = null
+    private var marks = emptySet<Int>()
+
+    fun setMarks(numbers: Set<Int>) {
+        marks = numbers
+        invalidate()
+    }
+
+    /** Snap page turns to a system boundary, keeping some overlap for unusually tall staves. */
+    fun turnPage(direction: Int): Boolean {
+        val c = coordinates() ?: return false
+        val viewport = score.findViewById<ScrollView>(net.alphatab.R.id.innerScroll) ?: return false
+        val height = c.clip.height()
+        val step = height * .84f
+        val limit = height - 12 * density
+        var best = 0f
+        for (system in c.lookup.staffSystems) {
+            val top = (c.top + system.realBounds.y * c.scale - c.clip.top - 12 * density).toFloat()
+            val distance = top * direction
+            if (distance in (height * .35f)..limit && distance > best) best = distance
+        }
+        if (!viewport.canScrollVertically(direction)) return false
+        viewport.smoothScrollBy(0, ((if (best == 0f) step else best) * direction).roundToInt())
+        return true
+    }
+
+    fun firstVisibleBar(): Int? {
+        val c = coordinates() ?: return null
+        for (system in c.lookup.staffSystems) {
+            val b = system.realBounds
+            if (c.top + (b.y + b.h) * c.scale > c.clip.top + 18 * density)
+                return system.bars.firstOrNull()?.index?.toInt()?.plus(1)
+        }
+        return null
+    }
+
+    data class Anchor(val number: Int, val withinBar: Double = 0.0, val inWindow: Float? = null)
+
+    fun anchorAt(x: Float, y: Float): Anchor? {
+        val c = coordinates() ?: return null
+        val number = measureAt(x, y) ?: firstVisibleBar() ?: return null
+        val bounds = c.lookup.findMasterBarByIndex((number - 1).toDouble())?.realBounds ?: return null
+        if (bounds.h <= 0 || c.clip.height() <= 0) return Anchor(number)
+        val fraction = ((y - c.top) / c.scale - bounds.y) / bounds.h
+        return Anchor(number, fraction.coerceIn(0.0, 1.0), (y - c.clip.top) / c.clip.height())
+    }
+
+    fun revealBar(number: Int) = reveal(Anchor(number))
+
+    fun reveal(anchor: Anchor) {
+        val c = coordinates() ?: return
+        val viewport = score.findViewById<ScrollView>(net.alphatab.R.id.innerScroll) ?: return
+        val bounds = c.lookup.findMasterBarByIndex((anchor.number - 1).toDouble())?.realBounds ?: return
+        val target = anchor.inWindow?.let { it * c.clip.height() } ?: minOf(28 * density, c.clip.height() * .12f)
+        val delta = c.top + (bounds.y + anchor.withinBar * bounds.h) * c.scale - c.clip.top - target
+        viewport.scrollBy(0, delta.roundToInt())
+    }
 
     init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
 
@@ -95,7 +151,7 @@ internal class ReaderScoreOverlay(private val score: AlphaTabView) : View(score.
     }
 
     override fun onDraw(canvas: Canvas) {
-        if (loop == null && pendingStart == null && editBeat == null) return
+        if (loop == null && pendingStart == null && editBeat == null && marks.isEmpty()) return
         val coordinates = coordinates() ?: return
         canvas.save()
         canvas.clipRect(coordinates.clip)
@@ -110,6 +166,16 @@ internal class ReaderScoreOverlay(private val score: AlphaTabView) : View(score.
             if (band.y + band.h < visibleTop || band.y > visibleBottom) continue
             for (bar in system.bars) {
                 val number = bar.index.toInt() + 1
+                if (number in marks) {
+                    val b = bar.realBounds
+                    val x = (b.x + b.w).toFloat() - 8 * dp
+                    val y = b.y.toFloat() + 4 * dp
+                    paint.style = Paint.Style.FILL
+                    paint.color = AppUi.accent
+                    canvas.drawRoundRect(x - 4 * dp, y, x + 4 * dp, y + 10 * dp, 2 * dp, 2 * dp, paint)
+                    paint.color = AppUi.onAccent
+                    canvas.drawCircle(x, y + 3 * dp, 1.3f * dp, paint)
+                }
                 if (range != null && number in range) {
                     val b = bar.realBounds
                     paint.style = Paint.Style.FILL

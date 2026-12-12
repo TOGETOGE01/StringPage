@@ -13,7 +13,10 @@ internal data class ReaderSession(
     val notation: String,
     val fullScreen: Boolean,
     val masterVolume: Double,
-    val loop: Loop?
+    val loop: Loop?,
+    val barsPerLine: Int = -1,
+    val highlight: Boolean = true,
+    val additionalTracks: Set<Int> = emptySet()
 ) {
     data class Loop(val start: Double,val end: Double,val enabled: Boolean,val fromBar: Int?,val toBar: Int?)
 
@@ -21,6 +24,8 @@ internal data class ReaderSession(
         putInt("version",1);putString("document",document);putInt("track",track);putString("source",source)
         putDouble("tick",tick);putDouble("speed",speed);putDouble("scale",scale);putString("notation",notation)
         putBoolean("fullScreen",fullScreen);putDouble("masterVolume",masterVolume)
+        putInt("barsPerLine", barsPerLine);putBoolean("highlight", highlight)
+        putString("additionalTracks", additionalTracks.joinToString(","))
         loop?.let {
             putDouble("loopStart",it.start);putDouble("loopEnd",it.end);putBoolean("loopEnabled",it.enabled)
             it.fromBar?.let { bar -> putInt("fromBar",bar) };it.toBar?.let { bar -> putInt("toBar",bar) }
@@ -42,7 +47,10 @@ internal data class ReaderSession(
                 bundle.getString("source")?.takeIf { it in setOf("embedded","synth","prepared","amp") } ?: "synth",
                 number("tick",0.0,0.0,Double.MAX_VALUE),number("speed",1.0,.1,4.0),
                 number("scale",.85,.25,4.0),bundle.getString("notation") ?: "ScoreTab",
-                bundle.getBoolean("fullScreen"),number("masterVolume",1.0,0.0,1.0),loop)
+                bundle.getBoolean("fullScreen"),number("masterVolume",1.0,0.0,1.0),loop,
+                ReaderDisplay.validatedRows(bundle.getInt("barsPerLine", -1)), bundle.getBoolean("highlight", true),
+                bundle.getString("additionalTracks").orEmpty().split(',').mapNotNull { it.toIntOrNull() }
+                    .filter { it >= 0 && it != bundle.getInt("track") }.toSet())
         }
     }
 }

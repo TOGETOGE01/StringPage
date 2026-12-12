@@ -1,5 +1,16 @@
 <resources>
     <item name="recent_toggle" type="id" />
+    <item name="reader_edit_toggle" type="id" />
+    <item name="focus_transport" type="id" />
+    <item name="focus_exit" type="id" />
+    <item name="focus_play" type="id" />
+    <item name="focus_measure" type="id" />
+    <item name="focus_follow" type="id" />
+    <item name="focus_previous" type="id" />
+    <item name="focus_next" type="id" />
+    <item name="reader_bars_per_line" type="id" />
+    <item name="reader_zoom_slider" type="id" />
+    <item name="reader_jump" type="id" />
     <item name="library_home" type="id" />
     <item name="library_search" type="id" />
     <item name="library_rows" type="id" />

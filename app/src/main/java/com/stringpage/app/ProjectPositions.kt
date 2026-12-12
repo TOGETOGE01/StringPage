@@ -27,9 +27,9 @@ internal class ProjectPositions(context: Context) {
             val bundle = Bundle()
             for (name in data.keys()) {
                 when (name) {
-                    "version", "track", "fromBar", "toBar" -> bundle.putInt(name, data.getInt(name))
-                    "source", "notation" -> bundle.putString(name, data.getString(name))
-                    "fullScreen", "loopEnabled" -> bundle.putBoolean(name, data.getBoolean(name))
+                    "version", "track", "fromBar", "toBar", "barsPerLine" -> bundle.putInt(name, data.getInt(name))
+                    "source", "notation", "additionalTracks" -> bundle.putString(name, data.getString(name))
+                    "fullScreen", "loopEnabled", "highlight" -> bundle.putBoolean(name, data.getBoolean(name))
                     "tick", "speed", "scale", "masterVolume", "loopStart", "loopEnd" ->
                         bundle.putDouble(name, data.getDouble(name))
                 }

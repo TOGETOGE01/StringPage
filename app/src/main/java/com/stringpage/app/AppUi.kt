@@ -145,6 +145,7 @@ object AppUi {
                 }
                 "check" -> path(5f, 12f, 10f, 17f, 20f, 7f)
                 "chevron" -> path(9f, 5f, 16f, 12f, 9f, 19f)
+                "up" -> path(5f, 15f, 12f, 8f, 19f, 15f)
                 "down" -> path(5f, 9f, 12f, 16f, 19f, 9f)
                 "back" -> { path(11f, 5f, 4f, 12f, 11f, 19f); line(4f, 12f, 20f, 12f) }
                 "edit" -> {

@@ -335,6 +335,49 @@ class ReadingSessionIntegrationTest {
                 .edit().remove(key).apply()
         }
     }
+    @Test fun combinedStavesKeepTheMixAndReopenAfterEditingAndRecreation() {
+        ui { activity.switchSource(false) }
+        ready()
+        val player = ui { api.player }
+        val mix = ui { activity.practice.snapshot() }
+        fun visible() = api.tracks.toList().map { it.index.toInt() }
+        fun edit() = activity.findViewById<Button>(R.id.reader_edit_toggle).performClick()
+        ui {
+            selectSecondTrack()
+            activity.changeSpeed(.7)
+            assertTrue(activity.applyLoopRange(2, 5))
+            api.tickPosition = 7100.0
+        }
+        await("synth paused in loop") { kotlin.math.abs(api.tickPosition - 7100.0) < 20 }
+        ui {
+            activity.saveReadingMarks(mapOf(3 to "进副歌"))
+            activity.selectVisibleTracks(setOf(0, 1))
+        }
+        await("two staves") { visible() == listOf(0, 1) && api.boundsLookup?.isFinished == true }
+        ui {
+            assertEquals(mix, activity.practice.snapshot())
+            assertSame(player, api.player)
+            assertTrue(api.isLooping)
+            assertEquals(7100.0, api.tickPosition, 20.0)
+            edit()
+        }
+        await("only the active track is editable") { visible() == listOf(1) }
+        ui { edit() }
+        await("return to the combined score") { visible() == listOf(0, 1) }
+        recreate()
+        await("combined score restored") { visible() == listOf(0, 1) && api.isLooping }
+        ui {
+            assertEquals(mapOf(3 to "进副歌"), activity.readingMarks)
+            activity.saveReadingMarks(emptyMap())
+            assertEquals(.7, api.playbackSpeed, .001)
+            assertEquals(7100.0, api.tickPosition, 20.0)
+            assertEquals(PlayerState.Paused, api.playerState)
+            activity.selectVisibleTracks(setOf(0))
+            activity.selectVisibleTracks(emptySet())
+            assertEquals(listOf(0), visible())
+        }
+    }
+
     @Test fun recreatingTheScreenRestoresTheReadingAndPracticeContextWithoutAutoplay() {
         ui { activity.switchSource(false) };ready()
         ui {

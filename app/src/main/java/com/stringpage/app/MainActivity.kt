@@ -84,6 +84,7 @@ open class MainActivity : AppCompatActivity() {
     private var liveAmp: StemAudio? = null
     private val preparedMode get() = liveAmp != null
     private var activeTrack = 0
+    private var additionalTracks = emptySet<Int>()
     private var playing = false
     private var duration = 0.0
     private var currentTick = 0.0
@@ -206,6 +207,15 @@ open class MainActivity : AppCompatActivity() {
     private lateinit var clearLoop: Button
     private val speedPresets = mutableListOf<Button>()
     private var fullSheet = false
+    private lateinit var focusTransport: FocusTransport
+    private var immersive = false
+    private var highlightMeasure = true
+    private val bookmarks by lazy { ReaderBookmarks(this) }
+    internal var readingMarks = emptyMap<Int, String>()
+        private set
+    private var layoutAnchor: ReaderScoreOverlay.Anchor? = null
+    private var requestedBarsPerLine = -1
+    private lateinit var pinch: ScorePinch
     private var currentWidth = 0
     private var currentHeight = 0
     private var modified = false
@@ -311,7 +321,7 @@ open class MainActivity : AppCompatActivity() {
                     scoreEntry.closeKeyboard() -> Unit
                     practiceInline -> closePractice()
                     scoreEntry.isOpen -> setScoreEditing(false)
-                    fullSheet -> { fullSheet = false; applyAdaptiveLayout(currentWidth) }
+                    fullSheet -> toggleFullSheet()
                     else -> guardDocumentChange { finish() }
                 }
             }
@@ -435,6 +445,7 @@ open class MainActivity : AppCompatActivity() {
         }
         headerToolbar.addView(draftIndicator, LinearLayout.LayoutParams(-2, dp(48)))
         editScoreButton = headerAction("编辑", "edit") { setScoreEditing(!scoreEntry.isOpen) }.apply {
+            id = R.id.reader_edit_toggle
             visibility = View.GONE
         }
         headerToolbar.addView(editScoreButton)
@@ -508,7 +519,7 @@ open class MainActivity : AppCompatActivity() {
         scoreTools.addWeighted(track, 1.55f, 48)
         scoreTools.addWeighted(source, 1.25f, 48)
         scoreTools.addView(alignRecording, LinearLayout.LayoutParams(dp(50), dp(48)).apply { marginEnd = dp(6) })
-        scoreTools.addWeighted(zoom, 0.8f, 48)
+        scoreTools.addView(zoom, LinearLayout.LayoutParams(dp(62), dp(48)))
         infoPanel.addView(scoreTools); workspace.addView(infoPanel)
         alignmentPanel = buildRecordingAlignment()
         workspace.addView(alignmentPanel, LinearLayout.LayoutParams(-1, -2).apply {
@@ -560,10 +571,29 @@ open class MainActivity : AppCompatActivity() {
         scoreFrame.addView(sheet, FrameLayout.LayoutParams(-1, -1))
         scoreOverlay = ReaderScoreOverlay(sheet)
         scoreFrame.addView(scoreOverlay, FrameLayout.LayoutParams(-1, -1))
+        pinch = ScorePinch(scoreFrame, scoreOverlay, { sheet.settings.display.scale }) { newScale, anchor ->
+            applyDisplay(currentDisplay().copy(scale = newScale), anchor)
+        }
+        sheet.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+            if (right - left != oldRight - oldLeft && right > left && requestedBarsPerLine > 1) {
+                sheet.post {
+                    if (!isDestroyed && score != null && !loading && updateLineLength()) {
+                        layoutAnchor = currentAnchor()
+                        sheet.api.updateSettings()
+                        sheet.api.render()
+                    }
+                }
+            }
+        }
         sheet.viewTreeObserver.addOnScrollChangedListener { scoreOverlay.invalidate() }
         sheet.api.postRenderFinished.on {
             scoreOverlay.postInvalidateOnAnimation()
             scoreOverlay.post(::revealPendingEditSelection)
+            scoreOverlay.post {
+                val anchor = layoutAnchor ?: return@post
+                layoutAnchor = null
+                if (!isDestroyed && !homeOpen && !scoreEntry.isOpen) scoreOverlay.reveal(anchor)
+            }
         }
         loadingIndicator = ProgressBar(this).apply { visibility = View.GONE }
         scoreFrame.addView(loadingIndicator, FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER))
@@ -596,6 +626,8 @@ open class MainActivity : AppCompatActivity() {
         inspectorHeading.addView(practiceClose, LinearLayout.LayoutParams(dp(48), dp(48)))
         barCounter = text("小节 —", 11f, muted).apply {
             id = R.id.reader_bar_number
+            setOnClickListener { showNavigation() }
+            tooltipText = "跳转小节、书签和段落"
             typeface = AppUi.medium; fontFeatureSettings = "'tnum'"
             background = AppUi.surface(this@MainActivity, AppUi.control, 7)
             setPadding(dp(7), dp(5), dp(7), dp(5))
@@ -760,6 +792,10 @@ open class MainActivity : AppCompatActivity() {
         timeline.addView(followButton, 0, LinearLayout.LayoutParams(dp(48), dp(48)))
         bottomContent.addView(controls); transport.addView(bottomContent)
         readerStack.addView(transport)
+        focusTransport = FocusTransport(this, ::toggleFullSheet, { togglePlayback() }, ::showNavigation,
+            ::turnScorePage, ::returnToPlayhead, ::chooseScoreDisplay, ::chooseTrack,
+            { openPractice(PracticeTab.Speed) }, { openPractice(PracticeTab.Loop) })
+        readerStack.addView(focusTransport, LinearLayout.LayoutParams(-1, dp(50)))
         homeOpen = !pdfPreview
         home = LibraryHome(this, this.library, ::openLibraryScore, { revision ->
             if (project?.id == revision.id) {
@@ -852,7 +888,11 @@ open class MainActivity : AppCompatActivity() {
             @Suppress("DEPRECATION")
             if (Build.VERSION.SDK_INT < 35) window.statusBarColor = AppUi.panel
         }
-        transport.visibility = if (!compactKeyboardVisible && (loaded || loading || importing)) View.VISIBLE else View.GONE
+        val focus = loaded && fullSheet && !inLibrary && !loading
+        headerToolbar.visibility = if (focus) View.GONE else View.VISIBLE
+        focusTransport.visibility = if (focus) View.VISIBLE else View.GONE
+        transport.visibility = if (!focus && !compactKeyboardVisible && (loaded || loading || importing)) View.VISIBLE else View.GONE
+        updateImmersive(focus)
         status.visibility = if (loading || importing || showStatus) View.VISIBLE else View.GONE
         val gutter = if (fullSheet) 0 else if (wide) 16 else 6
         scoreHost.setPadding(dp(gutter), dp(if (fullSheet) 0 else 2), dp(gutter), dp(gutter))
@@ -915,6 +955,7 @@ open class MainActivity : AppCompatActivity() {
 
     private fun openPractice(section: PracticeTab) {
         if (score == null) return
+        if (fullSheet) toggleFullSheet()
         if (selectedPracticeTab != section) readerPanels.edit().putString("practice-tab", section.name).apply()
         selectedPracticeTab = section
         if (!canDockPractice() || !practicePinned) practiceInline = true
@@ -940,10 +981,23 @@ open class MainActivity : AppCompatActivity() {
     }
 
     private fun toggleFullSheet() {
+        if (score == null || homeOpen || loading) return
         closeRecordingAlignment()
+        if (!fullSheet && scoreEntry.isOpen) setScoreEditing(false, keepSource = true)
         fullSheet = !fullSheet
         if (fullSheet) practiceInline = false
         applyAdaptiveLayout(currentWidth)
+    }
+
+    private fun updateImmersive(enabled: Boolean) {
+        if (immersive == enabled) return
+        immersive = enabled
+        val controller = WindowCompat.getInsetsController(window, readerStack)
+        if (enabled) {
+            controller.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else controller.show(WindowInsetsCompat.Type.systemBars())
+        readerStack.keepScreenOn = enabled
     }
 
     private fun applyAdaptiveLayout(width: Int) {
@@ -966,16 +1020,19 @@ open class MainActivity : AppCompatActivity() {
         infoPanel.setPadding(dp(if (wide) 16 else 8), 0, dp(if (wide) 16 else 8), 0)
         documentHeading.visibility = if (oneLineInfo && !compact) View.VISIBLE else View.GONE
         documentHeading.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-        scoreTools.layoutParams = LinearLayout.LayoutParams(if (oneLineInfo && !compact) dp(374) else -1, dp(48)).apply {
+        scoreTools.layoutParams = LinearLayout.LayoutParams(if (oneLineInfo && !compact) dp(if (width >= 1140) 436 else 378) else -1, dp(48)).apply {
             if (oneLineInfo && !compact) marginStart = dp(10)
         }
         title.textSize = if (compact) 18f else if (wide) 26f else 21f
         if (wide) {
-            AppUi.iconButton(source, "audio", accent, 16); AppUi.iconButton(track, "track", muted, 16); AppUi.iconButton(zoom, "zoom", muted, 16)
+            AppUi.iconButton(source, "audio", accent, 16); AppUi.iconButton(track, "track", muted, 16)
         } else {
             listOf(source, track, zoom).forEach { it.setCompoundDrawables(null, null, null, null) }
         }
         listOf(source,track,zoom).forEach { it.setPadding(dp(if(width<380) 8 else 12),0,dp(if(width<380) 8 else 12),0) }
+        zoom.setCompoundDrawables(null, null, null, null)
+        zoom.setPadding(dp(4), 0, dp(4), 0)
+        zoom.layoutParams.width = maxOf(dp(56), zoom.paint.measureText("谱面").roundToInt() + dp(12))
         val gutter = if (fullSheet) 0 else if (wide) 16 else 6
         val scoreRadius = if (!wide || fullSheet) 0 else if (theme == ReaderTheme.Iris) 18 else 10
         scoreFrame.background = AppUi.surface(this, AppUi.score, scoreRadius, if (gutter == 0) null else AppUi.line)
@@ -1003,6 +1060,7 @@ open class MainActivity : AppCompatActivity() {
     }
 
     private fun updatePlayIcon() {
+        focusTransport.updatePlay(playing)
         val label = if (playing) "暂停" else "播放"
         val iconOnly = currentWidth < 360 || resources.configuration.fontScale > 1.3f
         play.text = if (iconOnly) "" else label
@@ -1059,6 +1117,7 @@ open class MainActivity : AppCompatActivity() {
 
     private fun refreshSpeedControls() {
         val percentage = (currentSpeed * 100).roundToInt()
+        if (::focusTransport.isInitialized) focusTransport.updateInfo(track.text, percentage, play.isEnabled)
         speed.text = if (currentWidth >= 390 && resources.configuration.fontScale <= 1.2f) "速度 $percentage%" else "$percentage%"
         speed.contentDescription = "播放速度 $percentage%，点击调整"
         if (!speedInput.hasFocus()) speedInput.setText(percentage.toString())
@@ -1096,7 +1155,7 @@ open class MainActivity : AppCompatActivity() {
         val loaded = score
         if (loaded != null) for ((index, voice) in loaded.tracks.withIndex()) {
             val label = trackChoiceLabel(voice.name, index)
-            val selected = index == activeTrack
+            val selected = index == activeTrack || (!scoreEntry.isOpen && index in additionalTracks)
             val choice = button(label) { selectTrack(index) }.apply {
                 isSelected = selected
                 gravity = Gravity.CENTER_VERTICAL; setTextColor(if (selected) AppUi.railAccent else AppUi.railInk)
@@ -1119,14 +1178,6 @@ open class MainActivity : AppCompatActivity() {
         refreshMetronomeChrome()
     }
 
-    private fun chooseNotation() {
-        val values = arrayOf(alphaTab.StaveProfile.ScoreTab, alphaTab.StaveProfile.Tab, alphaTab.StaveProfile.Score)
-        val names = arrayOf("五线谱 + 六线谱", "六线谱", "五线谱")
-        AlertDialog.Builder(this).setTitle("谱面显示").setItems(names) { _, index ->
-            sheet.settings.display.staveProfile = values[index]
-            sheet.api.updateSettings(); sheet.api.render()
-        }.show()
-    }
 
     private fun updateZoomLabel() {
         val percentage = (sheet.settings.display.scale * 100).roundToInt()
@@ -1135,21 +1186,96 @@ open class MainActivity : AppCompatActivity() {
         zoom.tooltipText = zoom.contentDescription
     }
 
-    private fun chooseScoreDisplay() {
-        val percentage = (sheet.settings.display.scale * 100).roundToInt()
-        val labels = arrayOf("谱表显示", "缩放 $percentage%", "回到播放位置", "回到开头",
-            if (fullSheet) "退出全屏" else "全屏看谱", "乐谱信息")
-        AlertDialog.Builder(this).setTitle("谱面").setItems(labels) { _, index ->
-            when (index) {
-                0 -> chooseNotation()
-                1 -> chooseZoom()
-                2 -> returnToPlayhead()
-                3 -> { sheet.api.stop(); returnToPlayhead() }
-                4 -> toggleFullSheet()
-                5 -> showAudioDetails()
-            }
-        }.setNegativeButton("关闭", null).show()
+    private fun currentDisplay() = ReaderDisplay(sheet.settings.display.scale,
+        sheet.settings.display.staveProfile, requestedBarsPerLine, highlightMeasure)
+
+    private fun currentAnchor(): ReaderScoreOverlay.Anchor? =
+        (if (!followScore) scoreOverlay.firstVisibleBar() else displayedBar)?.let { ReaderScoreOverlay.Anchor(it) }
+
+    private fun updateLineLength(): Boolean {
+        val display = sheet.settings.display
+        val widthDp = (sheet.width / resources.displayMetrics.density).roundToInt()
+        val rows = ReaderDisplay.effectiveRows(requestedBarsPerLine, widthDp, display.scale)
+        val justify = rows > 0 && (score?.masterBars?.length?.toInt() ?: 0) % rows == 0
+        if (display.barsPerRow == rows.toDouble() && display.justifyLastSystem == justify) return false
+        display.barsPerRow = rows.toDouble()
+        display.justifyLastSystem = justify
+        return true
     }
+
+    private fun chooseScoreDisplay() {
+        if (loading || score == null || homeOpen) return
+        ReaderDisplayPanel(this, currentDisplay(), fullSheet, { applyDisplay(it) }, ::toggleFullSheet,
+            ::showNavigation, ::returnToPlayhead, { sheet.api.stop(); returnToPlayhead() },
+            ::showAudioDetails, { openPractice(selectedPracticeTab) }).show()
+    }
+
+    internal fun applyDisplay(display: ReaderDisplay, anchor: ReaderScoreOverlay.Anchor? = null) {
+        if (display == currentDisplay() || loading || score == null) return
+        layoutAnchor = anchor ?: currentAnchor()
+        sheet.settings.display.scale = display.scale.coerceIn(.55, 1.60)
+        sheet.settings.display.staveProfile = display.notation
+        requestedBarsPerLine = ReaderDisplay.validatedRows(display.barsPerLine)
+        updateLineLength()
+        highlightMeasure = display.highlight
+        sheet.barCursorFillColor = accent.withAlpha(if (highlightMeasure) 24 else 0)
+        sheet.api.updateSettings()
+        sheet.api.render()
+        if (scoreEntry.isOpen) requestEditSelectionReveal()
+        updateZoomLabel()
+    }
+
+    private fun turnScorePage(direction: Int) {
+        if (scoreOverlay.turnPage(direction)) setReaderFollow(false)
+        else Toast.makeText(this, if (direction < 0) "已到谱首" else "已到谱尾", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun markKey() = project?.id ?: documentKey?.let { "library:$it" }
+
+    internal fun saveReadingMarks(marks: Map<Int, String>) {
+        val count = score?.masterBars?.length?.toInt() ?: return
+        readingMarks = marks.filterKeys { it in 1..count }
+        bookmarks.save(markKey(), readingMarks)
+        scoreOverlay.setMarks(readingMarks.keys)
+    }
+
+    private fun showNavigation() {
+        val loaded = score ?: return
+        if (!play.isEnabled || loading) return
+        val start = if (followScore) displayedBar else scoreOverlay.firstVisibleBar() ?: displayedBar
+        ReaderNavigation(this, loaded, start, readingMarks, ::jumpToBar, ::saveReadingMarks).show()
+    }
+
+    internal fun jumpToBar(number: Int): Boolean {
+        val current = score ?: return false
+        if (!play.isEnabled || loading || number !in 1..current.masterBars.length.toInt()) return false
+        val api = sheet.api
+        val visits = api.tickCache?.masterBars?.filter { it.masterBar.index.toInt() + 1 == number }?.toList()
+            ?: return false
+        if (visits.isEmpty()) return false
+        val loop = api.playbackRange?.takeIf { api.isLooping }
+        val candidates = if (loop == null) visits else visits.filter { it.start >= loop.startTick && it.start < loop.endTick }
+        fun seek(tick: Double) {
+            if (score !== current || !play.isEnabled) return
+            setReaderFollow(true)
+            api.tickPosition = tick
+            scoreOverlay.revealBar(number)
+        }
+        if (candidates.isEmpty()) {
+            AlertDialog.Builder(this).setTitle("第 $number 小节在循环范围外")
+                .setMessage("结束当前循环并跳到这里？").setNegativeButton("取消", null)
+                .setPositiveButton("结束循环并跳转") { _, _ ->
+                    if (score === current) { clearLoopRange(); seek(visits.first().start) }
+                }.show()
+        } else if (candidates.size == 1) seek(candidates.first().start)
+        else {
+            val names = candidates.map { "第 ${visits.indexOf(it) + 1} 次演奏" }.toTypedArray()
+            AlertDialog.Builder(this).setTitle("第 $number 小节 · 选择反复位置")
+                .setItems(names) { _, i -> seek(candidates[i].start) }.setNegativeButton("取消", null).show()
+        }
+        return true
+    }
+
 
     private fun showAudioDetails() {
         if (score == null) return
@@ -1184,6 +1310,7 @@ open class MainActivity : AppCompatActivity() {
         listOf(source, track, zoom, practiceToggle).forEach { it.isEnabled = score != null && !loading }
         alignRecording.isEnabled = ready
         moreButton.isEnabled = !loading
+        focusTransport.updateInfo(track.text, (currentSpeed * 100).roundToInt(), ready)
         if (ready && editRevealPending) scoreOverlay.post(::revealPendingEditSelection)
     }
 
@@ -1302,6 +1429,7 @@ open class MainActivity : AppCompatActivity() {
         }
         if (number == displayedBar) return
         displayedBar = number
+        focusTransport.updateBar(number, loaded.masterBars.length.toInt())
         barCounter.text = "小节 $number / ${loaded.masterBars.length.toInt()}"
     }
 
@@ -1783,6 +1911,9 @@ open class MainActivity : AppCompatActivity() {
                     score = parsed; fileLabel = label; documentKey=key
                     lyricTracks = lyrics
                     activeTrack=(resume?.track ?: 0).coerceIn(0,parsed.tracks.length.toInt()-1)
+                    additionalTracks = resume?.additionalTracks.orEmpty().filterTo(mutableSetOf()) {
+                        it != activeTrack && it in 0 until parsed.tracks.length.toInt()
+                    }
                     project = retained?.project ?: opening
                     modified = retained?.modified ?: (opening != null || newDocument)
                     restoreTick = null
@@ -1802,10 +1933,19 @@ open class MainActivity : AppCompatActivity() {
                     embeddedFile?.delete(); embeddedFile = audioFile
                     loadRecordingOffset(alignmentKey)
                     currentSpeed = resume?.speed ?: 1.0
-                    resume?.let {
-                        sheet.settings.display.scale=it.scale
-                        sheet.settings.display.staveProfile=runCatching { alphaTab.StaveProfile.valueOf(it.notation) }.getOrDefault(alphaTab.StaveProfile.ScoreTab)
-                    }
+                    layoutAnchor = null
+                    fullSheet = resume?.fullScreen == true && !newDocument && opening?.edit != true
+                    if (fullSheet) practiceInline = false
+                    sheet.settings.display.scale = resume?.scale ?: .85
+                    sheet.settings.display.staveProfile = resume?.let {
+                        runCatching { alphaTab.StaveProfile.valueOf(it.notation) }.getOrNull()
+                    } ?: if (pdfPreview) alphaTab.StaveProfile.Tab else alphaTab.StaveProfile.ScoreTab
+                    requestedBarsPerLine = resume?.barsPerLine ?: -1
+                    updateLineLength()
+                    highlightMeasure = resume?.highlight ?: true
+                    sheet.barCursorFillColor = accent.withAlpha(if (highlightMeasure) 24 else 0)
+                    readingMarks = bookmarks.read(markKey(), parsed.masterBars.length.toInt())
+                    scoreOverlay.setMarks(readingMarks.keys)
                     updateZoomLabel()
                     cancelLoopPick()
                     practiceInline = false
@@ -1819,7 +1959,6 @@ open class MainActivity : AppCompatActivity() {
                         .filter { it.isNotBlank() }.joinToString(" · ")
                     updateDocumentSubtitle()
                     source.text = if (audioMode) "内嵌原曲" else "合成音源"
-                    track.text = parsed.tracks[activeTrack].name.ifBlank { "声部 ${activeTrack+1}" }
                     val syncCount = parsed.masterBars.sumOf { it.syncPoints?.length?.toInt() ?: 0 }
                     setReaderStatus(when {
                         newDocument -> "点按休止符即可输入音符。"
@@ -1837,8 +1976,9 @@ open class MainActivity : AppCompatActivity() {
                     updateReaderChrome()
                     inlineFrom.setText("1"); inlineTo.setText(parsed.masterBars.length.toInt().toString())
                     displayedBar = 1
+                    focusTransport.updateBar(1, parsed.masterBars.length.toInt())
                     barCounter.text = "小节 1 / ${parsed.masterBars.length.toInt()}"
-                    sheet.tracks = listOf(parsed.tracks[activeTrack])
+                    renderVisibleTracks(parsed)
                     if (retained == null) {
                         if (uri != null) {
                             library.addBatch(listOf(documentReader.entry(uri, label, parsed)))
@@ -2005,7 +2145,8 @@ open class MainActivity : AppCompatActivity() {
             else -> "synth"
         },
             waiting?.tick ?: if(current) sheet.api.tickPosition else 0.0,currentSpeed,sheet.settings.display.scale,
-            sheet.settings.display.staveProfile.name,fullSheet,waiting?.masterVolume ?: if(current) sheet.api.masterVolume else 1.0,range)
+            sheet.settings.display.staveProfile.name,fullSheet,waiting?.masterVolume ?: if(current) sheet.api.masterVolume else 1.0,range,
+            requestedBarsPerLine, highlightMeasure, additionalTracks)
     }
 
     private fun reloadTonePlayback(): Boolean {
@@ -2155,6 +2296,7 @@ open class MainActivity : AppCompatActivity() {
                     ReaderMenu.Action("MIDI 输入", "audio", if (midiInputDelegate.isInitialized()) midiInput.portLabel.orEmpty() else "") { chooseMidiInput() },
                     ReaderMenu.Action("选择声部", "track", track.text.toString()) { chooseTrack() },
                     ReaderMenu.Action("谱面设置", "score") { chooseScoreDisplay() },
+                    ReaderMenu.Action("小节导航与书签", "location") { showNavigation() },
                     ReaderMenu.Action(if (fullSheet) "退出全屏" else "全屏看谱", "full") {
                         toggleFullSheet()
                     }
@@ -2252,6 +2394,8 @@ open class MainActivity : AppCompatActivity() {
         score = next; modified = true; midiReady = false
         lyricTracks = ScoreLyrics.trackIndexes(next)
         activeTrack = selectedTrack
+        if (tracks != null) additionalTracks = additionalTracks.mapNotNull(tracks::map)
+            .filterTo(mutableSetOf()) { it != activeTrack && it in 0 until next.tracks.length.toInt() }
         tracks?.let(scoreEntry::applyTrackEdit)
         practice.reset(next, true)
         title.text = next.title.ifBlank { fileLabel.substringBeforeLast('.') }
@@ -2259,17 +2403,20 @@ open class MainActivity : AppCompatActivity() {
         if (timing != null) trainer.stop()
         if (bars != null) {
             scoreEntry.applyBarEdit(bars)
+            readingMarks = bookmarks.remap(readingMarks, bars)
+            scoreOverlay.setMarks(readingMarks.keys)
             displayedBar = (position?.bar ?: bars.map(displayedBar - 1) ?: bars.index) + 1
         }
         setReaderStatus(if (timing != null && hasAudio) "$description · 请试听改动附近的录音同步。" else description,
             prominent = timing != null && hasAudio)
         setControlsReady(false)
         if (recordingChanged) sheet.api.updateSettings()
-        sheet.tracks = listOf(next.tracks[activeTrack])
+        updateLineLength()
+        renderVisibleTracks(next)
         if (recordingChanged && raw != null) loadEditedRecording(raw)
-        track.text = next.tracks[activeTrack].name
         val lastBar = next.masterBars.length.toInt()
         displayedBar = displayedBar.coerceIn(1, lastBar)
+        focusTransport.updateBar(displayedBar, lastBar)
         barCounter.text = "小节 $displayedBar / $lastBar"
         if (loopToBar == null) inlineTo.setText(lastBar.toString())
         refreshPanels()
@@ -2327,6 +2474,7 @@ open class MainActivity : AppCompatActivity() {
     private fun setScoreEditing(enabled: Boolean, keepSource: Boolean = false) {
         if (enabled && (loading || score == null || pdfReviewPlayback)) return
         if (enabled) {
+            if (fullSheet) toggleFullSheet()
             cancelLoopPick()
             practiceInline = false
             pausePlayback()
@@ -2338,13 +2486,28 @@ open class MainActivity : AppCompatActivity() {
         editScoreButton.contentDescription = if (enabled) "完成谱面编辑" else "编辑谱面"
         sheet.settings.player.enableUserInteraction = !enabled
         sheet.api.updateSettings()
+        if (additionalTracks.isNotEmpty()) {
+            score?.let(::renderVisibleTracks)
+            refreshPanels()
+        }
         updateReaderChrome()
         refreshEditOutline()
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         var targetedTap = false
-        if (::scoreEntry.isInitialized && score != null) {
+        if (::pinch.isInitialized && pinch.handle(event, score != null && !homeOpen && !loading &&
+                !scoreEntry.isOpen && !loopPicking && previewRecordingOffset == null) {
+            scoreTap = null
+            val cancel = MotionEvent.obtain(event)
+            cancel.action = MotionEvent.ACTION_CANCEL
+            try { super.dispatchTouchEvent(cancel) } finally { cancel.recycle() }
+            if (panningScore) {
+                panningScore = false
+                sheet.settings.player.enableUserInteraction = true
+            }
+        }) return true
+        if (::scoreEntry.isInitialized && score != null && !homeOpen) {
             val x = event.rawX
             val y = event.rawY
             val slop = ViewConfiguration.get(this).scaledTouchSlop
@@ -2414,6 +2577,7 @@ open class MainActivity : AppCompatActivity() {
         previewedVisit = Double.NaN
         sheet.settings.player.scrollMode = if (enabled) alphaTab.ScrollMode.Continuous else alphaTab.ScrollMode.Off
         followButton.visibility = if (enabled) View.GONE else View.VISIBLE
+        focusTransport.showResume(!enabled)
         if (changed && bottomContent.orientation == LinearLayout.VERTICAL) {
             timeline.layoutParams.height = dp(if (enabled && currentHeight in 1..420) 28 else if (enabled) 32 else 48)
             timeline.requestLayout()
@@ -2473,6 +2637,7 @@ open class MainActivity : AppCompatActivity() {
         if (pdfPreview) return
         val current = score ?: return
         val active = project ?: WorkingProject(documentKey).also { project = it }
+        bookmarks.save(active.id, readingMarks)
         val ticket = active.request()
         val name = current.title.ifBlank { fileLabel.substringBeforeLast('.') }
         updateDocumentSubtitle()
@@ -2580,6 +2745,7 @@ open class MainActivity : AppCompatActivity() {
 
     private fun forgetLibraryScore(uri: String) {
         projectPositions.remove("library:$uri")
+        bookmarks.remove("library:$uri")
         runCatching { contentResolver.releasePersistableUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         recentUi.refresh()
     }
@@ -2593,6 +2759,7 @@ open class MainActivity : AppCompatActivity() {
             val manager = ProjectLibrary(this, project?.id, { revision, copy -> openProject(revision, copy) }) { revision ->
                 withProjects({ projects.remove(revision) }) {
                     projectPositions.remove(revision.id)
+                    bookmarks.remove(revision.id)
                     refreshHome()
                     if (selectedId == null) showProjects()
                 }
@@ -2830,24 +2997,61 @@ open class MainActivity : AppCompatActivity() {
     private fun chooseTrack() {
         val loaded = score ?: return
         val names = loaded.tracks.toList().mapIndexed { index, track -> trackChoiceLabel(track.name, index) }.toTypedArray()
-        AlertDialog.Builder(this).setTitle("显示哪个声部？")
+        val dialog = AlertDialog.Builder(this).setTitle("显示哪个声部？")
             .setSingleChoiceItems(names, activeTrack) { dialog, index ->
                 selectTrack(index)
                 dialog.dismiss()
-            }.setNegativeButton("关闭", null).show()
+            }.setNegativeButton("关闭", null)
+        if (!scoreEntry.isOpen && names.size > 1) dialog.setNeutralButton("多声部同屏") { _, _ ->
+            val selected = BooleanArray(names.size) { it == activeTrack || it in additionalTracks }
+            val chooser = AlertDialog.Builder(this).setTitle("同时显示的声部")
+                .setMultiChoiceItems(names, selected) { _, i, value -> selected[i] = value }
+                .setNegativeButton("取消", null).setNeutralButton("全选", null).setPositiveButton("应用", null)
+                .show()
+            chooser.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                selected.indices.forEach { i -> selected[i] = true; chooser.listView.setItemChecked(i, true) }
+            }
+            chooser.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val chosen = selected.indices.filter { selected[it] }.toSet()
+                if (chosen.isEmpty()) Toast.makeText(this, "请至少选择一个声部", Toast.LENGTH_SHORT).show()
+                else {
+                    if (loaded === score) selectVisibleTracks(chosen)
+                    chooser.dismiss()
+                }
+            }
+        }
+        dialog.show()
     }
 
     private fun trackChoiceLabel(name: String, index: Int): String =
         name.ifBlank { "声部 ${index + 1}" } + if (index in lyricTracks) " · 歌词" else ""
 
     private fun selectTrack(index: Int) {
+        selectVisibleTracks(setOf(index))
+    }
+
+    internal fun selectVisibleTracks(indices: Set<Int>) {
         val loaded = score ?: return
-        activeTrack = index
+        if (indices.isEmpty() || indices.any { it !in 0 until loaded.tracks.length.toInt() }) return
+        if (scoreEntry.isOpen && indices.size > 1) return
+        layoutAnchor = currentAnchor()
+        if (activeTrack !in indices) activeTrack = indices.min()
+        additionalTracks = indices - activeTrack
         if (scoreEntry.isOpen) scoreEntry.resetSelection(selectFirst = true)
-        sheet.tracks = listOf(loaded.tracks[index])
-        track.text = loaded.tracks[index].name.ifBlank { "声部 ${index + 1}" }
+        renderVisibleTracks(loaded)
         updateDocumentSubtitle()
         refreshPanels()
+    }
+
+    private fun renderVisibleTracks(loaded: Score) {
+        val indices = if (scoreEntry.isOpen || additionalTracks.isEmpty()) listOf(activeTrack)
+            else (additionalTracks + activeTrack).sorted()
+        sheet.tracks = indices.map { loaded.tracks[it] }
+        val name = loaded.tracks[activeTrack].name.ifBlank { "声部 ${activeTrack + 1}" }
+        track.text = if (indices.size == 1) name else "${indices.size} 个声部"
+        track.contentDescription = "显示声部，" + indices.joinToString("、") { trackChoiceLabel(loaded.tracks[it].name, it) }
+        track.tooltipText = track.contentDescription
+        focusTransport.updateInfo(track.text, (currentSpeed * 100).roundToInt(), play.isEnabled)
     }
 
     internal fun changeSpeed(value: Double, stopTrainer: Boolean = true) {
@@ -2906,16 +3110,6 @@ open class MainActivity : AppCompatActivity() {
         return true
     }
 
-    private fun chooseZoom() {
-        val values = intArrayOf(65, 75, 85, 100, 115, 130)
-        AlertDialog.Builder(this).setTitle("谱面大小")
-            .setItems((values.map { "$it%" } + "切换五线谱 / 六线谱").toTypedArray()) { _, index ->
-                if (index == values.size) { chooseNotation(); return@setItems }
-                sheet.settings.display.scale = values[index] / 100.0
-                sheet.api.updateSettings(); sheet.api.render()
-                updateZoomLabel()
-            }.show()
-    }
 
     private fun beginLoopPick() {
         if (score == null || !play.isEnabled) return
@@ -3027,6 +3221,17 @@ open class MainActivity : AppCompatActivity() {
         if (homeOpen) return super.onKeyDown(keyCode, event)
         if (currentFocus is EditText) return super.onKeyDown(keyCode, event)
         if (scoreEntry.handleKey(keyCode, event)) return true
+        if (score != null && !scoreEntry.isOpen && !loopPicking && !loading) {
+            val direction = when (keyCode) {
+                KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT -> 1
+                KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_DPAD_LEFT -> -1
+                else -> 0
+            }
+            if (direction != 0) {
+                if (event.repeatCount == 0) turnScorePage(direction)
+                return true
+            }
+        }
         if (keyCode == KeyEvent.KEYCODE_SPACE || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
             if (event.repeatCount == 0) togglePlayback()
             return true
@@ -3041,6 +3246,7 @@ open class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        pinch.reset()
         rememberProjectPosition()
         readerMenu.dismiss()
         if (::scoreEntry.isInitialized) scoreEntry.cancelMidiInput()

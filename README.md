@@ -4,9 +4,11 @@
 
 An Android Guitar Pro score reader, practice player, and touch editor for phones and tablets.
 
-当前源码版本：**2.0.0-alpha.2** · 最低系统：**Android 8.0 / API 26** · 项目代码：[MIT](LICENSE)
+当前源码版本：**1.39.11** · 最低系统：**Android 8.0 / API 26** · 项目代码：[MIT](LICENSE)
 
-2.0 开发版加入[曲库首页](docs/USER_GUIDE.md#曲库首页)、收藏、歌单和按曲目继续练习。支持[本机多工程](docs/USER_GUIDE.md#本机工程)、历史版本和 GP 导出回读检查。Debug 包显示为「弦页 2.0 开发版」，可与正式版并排安装，两个应用使用各自的曲库与工程。
+1.39.11 加入[沉浸读谱与小节导航](docs/USER_GUIDE.md#沉浸读谱与小节导航)，支持双指缩放、指定每行小节数、多声部同屏和本机文字书签。[查看更新说明](docs/RELEASE_1.39.11.md)
+
+[曲库首页](docs/USER_GUIDE.md#曲库首页)支持收藏、歌单和按曲目继续练习。[本机工程](docs/USER_GUIDE.md#本机工程)支持自动保存、历史版本和 GP 导出回读检查。开发版与正式版可并排安装，两个应用使用各自的曲库与工程。
 
 1.39.10 加入谱面下方的触屏录入键盘，支持跨小节录入、和弦、双谱表、附点和三连音。[查看更新说明](docs/RELEASE_1.39.10.md)
 
@@ -34,11 +36,11 @@ An Android Guitar Pro score reader, practice player, and touch editor for phones
 
 ## 下载与安装
 
-**[直接下载 StringPage 1.39.10 APK](https://github.com/TOGETOGE01/StringPage/releases/download/v1.39.10/StringPage-1.39.10.apk)** · [发布附件](https://github.com/TOGETOGE01/StringPage/releases/tag/v1.39.10) · [所有版本](https://github.com/TOGETOGE01/StringPage/releases)
+**[直接下载 StringPage 1.39.11 APK](https://github.com/TOGETOGE01/StringPage/releases/download/v1.39.11/StringPage-1.39.11.apk)** · [发布附件](https://github.com/TOGETOGE01/StringPage/releases/tag/v1.39.11) · [所有版本](https://github.com/TOGETOGE01/StringPage/releases)
 
 下载 `.apk` 文件到安卓设备安装，最低 Android 8.0。该安装包包含 ARM64、ARMv7、x86 和 x86_64，沿用项目发布签名。Release 页面中的 `Source code` 是源码压缩包，直接安装请选 APK 附件。
 
-SHA-256 为 `ecdd3b4f93dcbe6e3423810eddbc07d638265a8b768e7c42ffa39bfe3aeb8ab4`。可下载 [SHA-256 校验文件](https://github.com/TOGETOGE01/StringPage/releases/download/v1.39.10/SHA256-1.39.10.txt)。
+SHA-256 为 `1036da9f877b6cc70525613bd41388537571eec572f37589b259318060d62a23`。可下载 [SHA-256 校验文件](https://github.com/TOGETOGE01/StringPage/releases/download/v1.39.11/SHA256-1.39.11.txt)。
 
 **[下载 Strat-Guitar 电吉他音色库（.gp7bank，52.8 MiB）](https://github.com/TOGETOGE01/StringPage/releases/download/v1.35.0/Strat-Guitar.gp7bank)** · [音色库获取与导入指南](docs/USER_GUIDE.md#音色库管理与单音试听)
 
