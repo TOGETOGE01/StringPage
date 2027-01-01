@@ -39,7 +39,20 @@ internal data class PdfTabBar(
     val scanned: Boolean = false,
     val reviewRegions: List<PdfReviewRegion> = emptyList(),
     val draftMarker: String? = null,
-    val invalidCorrection: Boolean = false
+    val invalidCorrection: Boolean = false,
+    // A pickup uses a shorter measure for validation, but the printed signature continues.
+    val writtenPickupMeter: PdfMeter? = null,
+    val splitVoices: PdfSplitVoices? = null
+) {
+    // Corrections and rhythm templates work on the audible timeline. Never
+    // export the original notation in place of a user's later edit.
+    val activeSplit get() = splitVoices?.takeIf { it.meter == meter && it.timeline == beats }
+    val layers get() = activeSplit?.let { listOf(it.upper, it.lower) } ?: listOf(beats)
+}
+
+internal data class PdfSplitVoices(
+    val upper: List<PdfTabBeat>, val lower: List<PdfTabBeat>,
+    val timeline: List<PdfTabBeat>, val meter: PdfMeter
 )
 
 internal data class PdfReviewRegion(val bounds: PdfBox, val label: String)

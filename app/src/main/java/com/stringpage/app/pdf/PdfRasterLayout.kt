@@ -159,7 +159,11 @@ internal object PdfRasterLayout {
                 if (gap < minGap) continue
                 // Use the first and last row to estimate the spacing at subpixel precision.
                 for (intervals in patterns) {
-                    for (last in peaks.filter { abs(it - top - gap * intervals) <= 8 }) {
+                    // Thick lines can shift the first peak by a few pixels.
+                    // Don't multiply that rounding error by five and reject
+                    // the entire TAB before testing its actual row spacing.
+                    val tolerance = if (intervals == 5) maxOf(8.0, gap * intervals / 9.0) else 8.0
+                    for (last in peaks.filter { abs(it - top - gap * intervals) <= tolerance }) {
                         val step = (last - top).toDouble() / intervals
                         val rows = (0..intervals).map { row -> peaks.minBy { abs(it - top - step * row) } }
                         val errors = rows.mapIndexed { row, y -> abs(y - top - step * row) }
@@ -201,13 +205,16 @@ internal object PdfRasterLayout {
     fun hasTabGaps(image: PdfRasterImage, staff: RasterTabStaff): Boolean {
         val g = staff.gap
         val margin = (g * 0.09).roundToInt().coerceAtLeast(1)
+        val band = (g * 0.16).roundToInt().coerceAtLeast(margin)
         for (row in staff.rows) {
             var end = staff.edges.first()
             var before = 0
             var start = end
             var ink = true
             for (x in staff.edges.first()..staff.edges.last()) {
-                val dark = (row - margin..row + margin).any { image[x, it] >= 75 }
+                // A nearby beam may shift the chosen peak. A printed fret
+                // must interrupt the full string, including the line edges.
+                val dark = (row - band..row + band).any { image[x, it] >= 75 }
                 if (ink == dark) continue
                 if (dark) {
                     val width = end - start

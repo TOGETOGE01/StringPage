@@ -20,7 +20,8 @@ internal class PdfConversionPlan private constructor(
             output.issues.isNotEmpty() -> 5
             kind == Kind.PLACEHOLDER -> 4
             kind == Kind.UNCERTAIN && reason != PdfTabFretsOnly.ESTIMATED && reason != PdfTabFretsOnly.PAIRED -> 3
-            kind == Kind.UNCERTAIN -> 2
+            kind == Kind.UNCERTAIN && reason == PdfTabFretsOnly.ESTIMATED -> 2
+            kind == Kind.UNCERTAIN -> 1
             kind == Kind.REPAIRED -> 1
             else -> 0
         }
@@ -28,11 +29,17 @@ internal class PdfConversionPlan private constructor(
             Kind.PLACEHOLDER -> "休止占位"
             Kind.UNCERTAIN -> when (reason) {
                 PdfTabFretsOnly.ESTIMATED -> "时值估算"
-                PdfTabFretsOnly.PAIRED -> "五线谱推算"
+                PdfTabFretsOnly.PAIRED -> "五线谱匹配"
                 else -> "建议核对"
             }
             Kind.REPAIRED -> "自动修复"
             Kind.ORIGINAL -> if (source.issues.isNotEmpty()) "待校对" else "技巧提示"
+        }
+        val detail get() = when {
+            reason != PdfTabFretsOnly.PAIRED -> reason
+            output.activeSplit != null -> "已分别匹配上下声部的音符和休止符"
+            output.writtenPickupMeter != null -> "识别为弱起，按实际时值保留短小节"
+            else -> reason
         }
     }
 
@@ -46,7 +53,7 @@ internal class PdfConversionPlan private constructor(
         val counts = findings.groupBy { it.source.number }.values.map { group ->
             group.maxBy { it.priority }.label
         }.groupingBy { it }.eachCount()
-        val categories = listOf("休止占位", "建议核对", "待校对", "时值估算", "五线谱推算", "自动修复", "技巧提示")
+        val categories = listOf("休止占位", "建议核对", "待校对", "时值估算", "五线谱匹配", "自动修复", "技巧提示")
         categories.mapNotNull { label -> counts[label]?.let { "$label $it" } }
             .joinToString(" · ").ifEmpty { if (tracks.isEmpty()) "暂时无法转换" else "未发现需校对的小节" }
     }

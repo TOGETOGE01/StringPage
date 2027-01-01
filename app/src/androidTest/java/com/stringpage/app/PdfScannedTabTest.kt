@@ -57,6 +57,36 @@ import org.junit.runner.RunWith
 class PdfScannedTabTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
+    @Test fun nextSystemsKeySignatureDoesNotStealStemlessTabNotes() {
+        val bitmap = Bitmap.createBitmap(900, 560, Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.eraseColor(Color.WHITE)
+            val canvas = Canvas(bitmap)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.BLACK
+                strokeWidth = 2f
+                textSize = 26f
+                textAlign = Paint.Align.CENTER
+            }
+            for (top in listOf(98f, 398f)) {
+                for (i in 0..5) canvas.drawLine(36f, top + 24*i, 864f, top + 24*i, paint)
+                for (x in listOf(36f, 864f)) canvas.drawLine(x, top, x, top + 120, paint)
+                for (x in listOf(204f, 380f, 540f, 715f)) {
+                    paint.color = Color.WHITE
+                    canvas.drawRect(x - 15, top + 19, x + 15, top + 29, paint)
+                    paint.color = Color.BLACK
+                    canvas.drawText("7", x, top + 33, paint)
+                }
+            }
+            for (i in 0..4) canvas.drawLine(36f, 280f + i*16, 864f, 280f + i*16, paint)
+            for (x in listOf(145f, 154f)) canvas.drawLine(x, 249f, x, 295f, paint)
+            val img = AndroidRasterGlyphs.bitmapToInk(bitmap, true)
+            val bars = PdfRasterTab(AndroidRasterGlyphs.load(context.assets)).recognize(img, 1, 1).first.bars
+            assertEquals(2, bars.size)
+            assertEquals(List(4) { 7 }, bars.first().beats.flatMap { beat -> beat.notes.map { it.fret } })
+        } finally { bitmap.recycle() }
+    }
+
     @Test fun noStemTabPreservesFretGroupsAndDoesNotSplitAtThePlaybackCursor() {
         val bitmap = Bitmap.createBitmap(900, 320, Bitmap.Config.ARGB_8888)
         try {

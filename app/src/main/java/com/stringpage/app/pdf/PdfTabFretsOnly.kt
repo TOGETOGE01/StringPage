@@ -6,7 +6,7 @@ import kotlin.math.roundToInt
 /** Read fret numbers even when the publisher drew all stems on a separate notation staff. */
 internal object PdfTabFretsOnly {
     const val ESTIMATED = "未读全节奏，时值按拍号估算"
-    const val PAIRED = "按上方五线谱推算节奏，请核对"
+    const val PAIRED = "已匹配上方五线谱的节奏，请对照原谱试听"
     private data class Token(val x: Double, val note: PdfTabNote)
     data class Reading(val centers: List<Double>, val groups: List<List<PdfTabNote>>, val unread: List<PdfReviewRegion>)
 
@@ -24,14 +24,12 @@ internal object PdfTabFretsOnly {
             val outside = raw.pixels.filter(RasterBox(0, 0, lane.width, lane.height), 90) { _, row ->
                 abs(row - half) <= mid
             }
-            // A thin "1" can leave a wider gap before the ones digit. Only merge
-            // when both shapes fit one fret and the intervening string is interrupted.
+            // Find islands before joining digits. A visible stretch of string
+            // separates two attacks, even if both together resemble a number.
             val columns = mutableListOf<RasterBox>()
-            for (next in outside.columns((g * .18).roundToInt(), 165)) {
+            for (next in outside.columns((g * .08).roundToInt(), 165)) {
                 val prev = columns.lastOrNull()
-                if (prev != null && next.left - prev.right <= g * .35 &&
-                    next.right - prev.left <= g * 1.48 &&
-                    (prev.right until next.left).count { x -> image[x + lane.left, y] >= 95 } < g * .10) {
+                if (prev != null && joinDigits(prev, next, lane, image, glyphs, y, g)) {
                     columns[columns.lastIndex] = prev.copy(right = next.right)
                 } else columns.add(next)
             }
@@ -48,6 +46,10 @@ internal object PdfTabFretsOnly {
                 val small = glyphs.smallFret(patch)
                 val fret = small?.takeIf { it.distance < .55 && it.separation >= .022 }?.value
                     ?: score?.takeIf { it.distance <= .45 && it.separation >= .055 }?.value
+                    // A blurred inner loop can make two digits almost indistinguishable.
+                    // Require both matchers and a sharper second pass to agree.
+                    ?: small?.takeIf { it.value == score?.value && score.distance < .4 && score.separation >= .035 &&
+                        it.distance < .35 && it.separation > 0 && confident(image.filter(area, 125), glyphs) == it.value }?.value
                     ?: glyphs.match(RasterAlphabet.FRET, patch, h)?.takeIf {
                         it.distance <= .49 && it.separation >= .045
                     }?.value
@@ -73,5 +75,23 @@ internal object PdfTabFretsOnly {
         if (chords.size > 64) return null
         return Reading(chords.map { group -> group.sumOf { it.x } / group.size },
             chords.map { group -> group.map { it.note }.sortedBy { it.string } }, unread)
+    }
+
+    private fun confident(patch: RasterPatch, glyphs: PdfRasterGlyphs) =
+        glyphs.smallFret(patch)?.takeIf { it.distance < .30 && it.separation >= .08 }?.value
+
+    private fun joinDigits(a: RasterBox, b: RasterBox, lane: RasterBox, image: PdfRasterImage,
+                           glyphs: PdfRasterGlyphs, y: Int, gap: Double): Boolean {
+        val space = b.left - a.right
+        val width = b.right - a.left
+        if (space > gap * .35 || width > gap * 2.05) return false
+        val bridge = (a.right until b.left).map { it + lane.left }.filter { image[it, y] >= 95 }
+        if (bridge.size < gap * .10) return space <= (gap * .18).roundToInt() || width <= gap * 1.48
+        // A diagonal or crossbar can enter the suppressed center strip. Only
+        // join if it extends off the string and the complete glyph is clear.
+        val offset = (gap * .15).roundToInt().coerceAtLeast(2)
+        val area = RasterBox(a.left + lane.left, lane.top, b.right + lane.left, lane.bottom)
+        if (bridge.none { maxOf(image[it, y - offset], image[it, y + offset]) >= 145 }) return false
+        return confident(image.filter(area, 94), glyphs)?.toIntOrNull() in 10..36
     }
 }

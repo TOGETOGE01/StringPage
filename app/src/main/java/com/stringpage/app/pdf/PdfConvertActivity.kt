@@ -59,6 +59,7 @@ class PdfConvertActivity : AppCompatActivity() {
     private val reviewDrafts by lazy { PdfReviewDrafts(this) }
     private var reviewId: String? = null
     private var meterOverride: PdfMeter? = null
+    private var onlyMissingMeters = true
     private var selected: IntRange? = null
     private var focused = -1
     private var tempo: Int? = null
@@ -88,6 +89,7 @@ class PdfConvertActivity : AppCompatActivity() {
         automatic = savedInstanceState?.getBoolean("automatic", true) ?: true
         selectedTracks = savedInstanceState?.getIntArray("tracks")?.toSet()
         val restoredMeter = savedInstanceState?.getIntArray("scannedMeter")
+        onlyMissingMeters = savedInstanceState?.getBoolean("onlyMissingMeters", true) ?: true
         if (restoredMeter?.size == 2) meterOverride = PdfMeter(restoredMeter[0], restoredMeter[1])
         savedInstanceState?.getBundle("corrections")?.let { bundle ->
             for (key in bundle.keySet()) bundle.getString(key)?.let { corrections[key] = it }
@@ -123,6 +125,7 @@ class PdfConvertActivity : AppCompatActivity() {
         outState.putInt("tempo", tempo ?: -1)
         outState.putIntArray("tracks", selectedTracks?.toIntArray())
         outState.putIntArray("scannedMeter", meterOverride?.let { intArrayOf(it.beats, it.unit) })
+        outState.putBoolean("onlyMissingMeters", onlyMissingMeters)
         outState.putBoolean("wholeScore", wholeScore != null)
         outState.putString("pendingSave", pendingSave?.name)
         outState.putBoolean("saveLocationReturned", saveLocation != null)
@@ -197,6 +200,7 @@ class PdfConvertActivity : AppCompatActivity() {
         }) { opened ->
             if (savedRange == null || opened.draft != null) {
                 automatic = opened.draft?.automatic ?: true
+                onlyMissingMeters = opened.draft?.onlyMissingMeters ?: true
                 selectedTracks = null; tuningOverrides.clear(); meterOverride = null; corrections.clear()
                 confirmedCorrections.clear()
                 opened.draft?.let { draft ->
@@ -231,7 +235,7 @@ class PdfConvertActivity : AppCompatActivity() {
     private fun persistReview() {
         val id = reviewId ?: return
         reviewDrafts.save(id, PdfReviewDraft(page, wholeScore != null, selected, tempo, meterOverride, selectedTracks,
-            tuningOverrides, corrections, confirmedCorrections, automatic))
+            tuningOverrides, corrections, confirmedCorrections, automatic, onlyMissingMeters))
     }
 
     private fun scan(model: PdfConversionDocument, index: Int): PageData {
@@ -358,11 +362,7 @@ class PdfConvertActivity : AppCompatActivity() {
     private fun chosenTracks() = chosenTrackEntries().map { it.second }
 
     private fun correctedBar(index: Int, strings: Int, original: PdfTabBar): PdfTabBar {
-        val meter = meterOverride.takeIf { original.provisionalMeter || original.scanned }
-        val bar = if (meter != null && meter != original.meter) {
-            val issues = original.issues.filterNot { isPdfMeasureLengthIssue(it, original.meter) }
-            original.copy(meter = meter, issues = if (pdfBeatsFit(original.beats, meter)) issues else issues + "识别出的节奏未填满 $meter 小节")
-        } else original
+        val bar = original.withMeterOverride(meterOverride, onlyMissingMeters)
         val key = "$index/${bar.number}"
         val edited = corrections[key] ?: return bar
         return PdfTabCorrection.restore(bar, strings, edited, key in confirmedCorrections)
@@ -448,7 +448,8 @@ class PdfConvertActivity : AppCompatActivity() {
         controls.addView(configuration)
         val verification = row()
         if (scanned || bars.any { it.provisionalMeter }) verification.addView(button(if (needsMeter) "确认拍号" else "拍号设置") {
-            editMeter(meterOverride ?: (bars.firstOrNull { it.provisionalMeter } ?: bars.first()).meter)
+            editMeter(meterOverride ?: bars.firstOrNull { it.provisionalMeter }?.meter
+                ?: bars.first().writtenPickupMeter ?: bars.first().meter)
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         verification.addView(button("修正小节") { chooseBarToCorrect(marks) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         controls.addView(verification)
@@ -478,7 +479,7 @@ class PdfConvertActivity : AppCompatActivity() {
         for ((index, entry) in marks.withIndex()) {
             val (_, track, bar) = entry
             if (bar.issues.isEmpty() && bar.review.isEmpty()) continue
-            val detail = current?.finding(entry.index, bar.number)?.let { "${it.label} · ${it.reason}" }
+            val detail = current?.finding(entry.index, bar.number)?.let { "${it.label} · ${it.detail}" }
                 ?: (bar.issues + bar.review).first()
             val context = if (tracks.size > 1) "${track.name} · ${barLabel(bar, index)}" else barLabel(bar, index)
             controls.addView(button("$context · $detail") {
@@ -512,7 +513,10 @@ class PdfConvertActivity : AppCompatActivity() {
         addView(button("应用建议设置") {
             if (bpm == null) tempo = 100
             for ((index, track) in untuned) tuningOverrides[index] = track.standardPitches
-            if (suggestedMeter != null) meterOverride = suggestedMeter
+            if (suggestedMeter != null) {
+                meterOverride = suggestedMeter
+                onlyMissingMeters = true
+            }
             showPage(data, selected)
         })
     }
@@ -705,8 +709,11 @@ class PdfConvertActivity : AppCompatActivity() {
         val form = column().apply {
             setPadding(dp(22), 0, dp(22), 0)
             val change = suggestion ?: plan?.finding(index, bar.number)
+            if (bar.activeSplit != null) {
+                addView(label("上下声部按播放顺序合并显示。修改音符或时值后，本小节将按单声部保存。", 13f, AppUi.muted))
+            }
             if (change != null && change.kind != PdfAutoRepair.Kind.ORIGINAL) {
-                addView(label("草稿 · ${change.reason}。下面保留原始识别结果。", 13f, AppUi.muted))
+                addView(label("草稿 · ${change.detail}。下面保留原始识别结果。", 13f, AppUi.muted))
                 if (change.kind != PdfAutoRepair.Kind.PLACEHOLDER && change.output.beats != bar.beats) {
                     addView(button("填入草稿时值") {
                         field.setText(PdfTabCorrection.format(change.output.beats, track.strings))
@@ -898,14 +905,34 @@ class PdfConvertActivity : AppCompatActivity() {
         val beats = numberField("每小节拍数", current.beats.toString())
         val unit = numberField("以几分音符为一拍", current.unit.toString())
         val form = column().apply { setPadding(dp(24), 0, dp(24), 0); addView(beats); addView(unit) }
+        val scannedBars = availableTracks().firstOrNull()?.bars.orEmpty()
+        val signatures = scannedBars.filter { it.scanned && !it.provisionalMeter }
+            .map { it.writtenPickupMeter ?: it.meter }.distinct()
+        val hasUnknown = scannedBars.any { it.provisionalMeter }
+        if (signatures.isNotEmpty()) form.addView(label("已识别拍号 ${signatures.joinToString("、")}。手动统一拍号会覆盖扫描谱中的换拍和弱起。", 14f, AppUi.muted))
+        val missingOnly = CheckBox(this).apply {
+            text = "只补充未识别的拍号"
+            isChecked = onlyMissingMeters && hasUnknown
+            if (signatures.isNotEmpty() && hasUnknown) form.addView(this)
+        }
         val dialog = AlertDialog.Builder(this).setTitle("拍号设置").setView(form)
+            .setNeutralButton("恢复自动识别") { _, _ ->
+                meterOverride = null
+                onlyMissingMeters = true
+                pageData?.let { showPage(it, selected) }
+            }
             .setNegativeButton("取消", null).setPositiveButton("确认", null).show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val count = beats.text.toString().toIntOrNull()
             val base = unit.text.toString().toIntOrNull()
             if (count == null || count !in 1..32) beats.error = "请输入 1 到 32"
             else if (base == null || base !in setOf(1, 2, 4, 8, 16, 32)) unit.error = "可输入 1、2、4、8、16 或 32"
-            else { meterOverride = PdfMeter(count, base); dialog.dismiss(); pageData?.let { showPage(it, selected) } }
+            else {
+                onlyMissingMeters = missingOnly.isChecked
+                meterOverride = PdfMeter(count, base)
+                dialog.dismiss()
+                pageData?.let { showPage(it, selected) }
+            }
         }
     }
 

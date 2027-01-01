@@ -66,6 +66,16 @@ internal fun pdfLongestReadyRange(bars: List<PdfTabBar>, hasNotes: (Int) -> Bool
     return bestAudible ?: bestRest
 }
 
+internal fun PdfTabBar.withMeterOverride(requested: PdfMeter?, missingOnly: Boolean): PdfTabBar {
+    if (requested == null || !provisionalMeter && (!scanned || missingOnly)) return this
+    if (requested == meter && writtenPickupMeter == null) return this
+    val keep = issues.filterNot { isPdfMeasureLengthIssue(it, meter) }
+    val revised = if (pdfBeatsFit(beats, requested)) keep else {
+        keep.filterNot { it == PdfTabFretsOnly.PAIRED } + "识别出的节奏未填满 $requested 小节"
+    }
+    return copy(meter = requested, writtenPickupMeter = null, issues = revised)
+}
+
 internal fun isPdfMeasureLengthIssue(issue: String, meter: PdfMeter) =
     issue == "识别出的节奏未填满 $meter 小节" || issue == "音符与休止符不足或超过 $meter 小节"
 

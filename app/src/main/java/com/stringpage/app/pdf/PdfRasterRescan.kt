@@ -8,7 +8,8 @@ internal object PdfRasterRescan {
      * even if every bar is short. It is not sufficient evidence to change the barlines. */
     fun recover(original: PdfTabResult, preceding: List<PdfTabNote>, outlined: Boolean,
                 rescan: (longestEdge: Int) -> PdfTabResult): PdfTabResult {
-        if (!original.scanned || original.tracks.size != 1 || original.bars.none { it.issues.isNotEmpty() }) return original
+        if (!original.scanned || original.tracks.size != 1 ||
+            original.bars.none { it.issues.isNotEmpty() && !paired(it) }) return original
         val rhythmic = original.bars.map { bar ->
             bar.beats.count { it.grace == null && it.notes.isNotEmpty() && it.denominator > 1 }
         }
@@ -30,7 +31,7 @@ internal object PdfRasterRescan {
             rescans.add(next)
             if (!outlined && rescans.size < 2) continue
             result = combine(original, rescans, preceding, requireConsensus = !outlined, allowBoundaryRecovery = established)
-            if (result.bars.none { it.issues.isNotEmpty() }) break
+            if (result.bars.none { it.issues.isNotEmpty() && !paired(it) }) break
         }
         return result
     }
@@ -78,19 +79,19 @@ internal object PdfRasterRescan {
             if (current.issues.isEmpty()) continue
             val readings = aligned.mapNotNull { it[index] }
             val clean = readings.filter(::readable)
-            if (clean.isEmpty() && current.issues.contains(PdfTabFretsOnly.ESTIMATED)) {
+            if (current.issues.contains(PdfTabFretsOnly.ESTIMATED)) {
                 // A differently sized image may resolve a beam or stem. Keep the warning
                 // and the original fingerings, and only replace an estimated duration.
-                val paired = readings.filter { possible ->
-                    paired(possible) && possible.beats.size == current.beats.size &&
-                        possible.beats.indices.all { i -> possible.beats[i].notes == current.beats[i].notes }
+                val matches = readings.filter { possible ->
+                    paired(possible) && sameWrittenFrets(current.beats, possible.beats)
                 }
-                if (paired.isNotEmpty() && paired.all { it.beats == paired.first().beats }) {
-                    bars[index] = current.copy(beats = paired.first().beats, issues = current.issues.map {
+                val match = matches.firstOrNull()
+                if (match != null && matches.all { it.layers == match.layers && it.beats == match.beats }) {
+                    bars[index] = current.copy(beats = match.beats, splitVoices = match.activeSplit, issues = current.issues.map {
                         if (it == PdfTabFretsOnly.ESTIMATED) PdfTabFretsOnly.PAIRED else it
                     })
+                    continue
                 }
-                continue
             }
             val candidate = clean.groupBy { it.beats }.maxByOrNull { it.value.size }?.value?.firstOrNull() ?: continue
             val known = current.beats.any { it.notes.isNotEmpty() }
@@ -167,6 +168,23 @@ internal object PdfRasterRescan {
 
     private fun paired(bar: PdfTabBar): Boolean =
         bar.issues.singleOrNull() == PdfTabFretsOnly.PAIRED && pdfBeatsFit(bar.beats, bar.meter)
+
+    // Rests and explicitly tied continuations can be printed on just the upper staff.
+    // They may add beats on a rescan, but cannot introduce another attack or change a fret.
+    private fun sameWrittenFrets(original: List<PdfTabBeat>, proposed: List<PdfTabBeat>): Boolean {
+        val expected = original.filter { it.notes.isNotEmpty() }
+        var consumed = 0
+        for ((i, beat) in proposed.withIndex()) {
+            if (beat.notes.isEmpty()) continue
+            if (beat.notes == expected.getOrNull(consumed)?.notes) {
+                consumed++
+                continue
+            }
+            val previous = proposed.getOrNull(i - 1) ?: return false
+            if (beat.notes != previous.notes.map { it.copy(tied = true) }) return false
+        }
+        return consumed > 0 && consumed == expected.size
+    }
 
     private fun readable(bar: PdfTabBar): Boolean =
         bar.issues.isEmpty() && bar.beats.isNotEmpty() && pdfBeatsFit(bar.beats, bar.meter)

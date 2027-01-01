@@ -60,8 +60,12 @@ internal object PdfTabGp {
         val master = tracks.first().bars
         for ((index, measure) in master.withIndex()) {
             score.addMasterBar(MasterBar().apply {
-                timeSignatureNumerator = measure.meter.beats.toDouble()
-                timeSignatureDenominator = measure.meter.unit.toDouble()
+                // GP has an anacrusis flag for the first measure. For a later
+                // section opening, keep its actual length as a short measure.
+                val pickup = measure.writtenPickupMeter?.takeIf { index == 0 }
+                timeSignatureNumerator = (pickup ?: measure.meter).beats.toDouble()
+                timeSignatureDenominator = (pickup ?: measure.meter).unit.toDouble()
+                isAnacrusis = pickup != null
                 val tempo = if (index == 0) bpm else measure.bpm
                 if (tempo != null) tempoAutomations.push(Automation.buildTempoAutomation(false, 0.0, tempo.toDouble(), 2.0))
             })
@@ -87,12 +91,26 @@ internal object PdfTabGp {
             for ((position, bar) in track.bars.withIndex()) {
                 checkCancelled()
                 val master = restored.masterBars[position]
-                val voice = staff!!.bars[position].voices.singleOrNull()
-                pdfRequire(master.timeSignatureNumerator == bar.meter.beats.toDouble() &&
-                    master.timeSignatureDenominator == bar.meter.unit.toDouble() && voice != null &&
-                    voice.beats.sumOf { it.notes.length.toInt() } == bar.beats.sumOf { it.notes.size } &&
-                    (bar.draftMarker == null || voice.beats.any { it.text == bar.draftMarker }),
-                    "${track.name} 第 ${bar.number} 小节回读后拍号、音符数量或校对标记发生变化，请核对原谱。")
+                val voices = staff!!.bars[position].voices.toList()
+                val layers = bar.layers
+                val pickup = bar.writtenPickupMeter?.takeIf { position == 0 }
+                val expectedMeter = pickup ?: bar.meter
+                pdfRequire(master.timeSignatureNumerator == expectedMeter.beats.toDouble() &&
+                    master.timeSignatureDenominator == expectedMeter.unit.toDouble() && voices.size >= layers.size &&
+                    (pickup == null || master.isAnacrusis) &&
+                    layers.indices.all { i ->
+                        val actual = voices[i].beats.toList()
+                        val expected = layers[i]
+                        actual.sumOf { it.notes.length.toInt() } == expected.sumOf { it.notes.size } &&
+                            (bar.activeSplit == null || actual.size == expected.size && actual.indices.all { j ->
+                                val beat = actual[j]
+                                val event = expected[j]
+                                beat.notes.length.toInt() == event.notes.size && beat.duration == durations[event.denominator] &&
+                                    beat.dots.toInt() == event.dots && (beat.tupletNumerator == 3.0) == event.triplet
+                            })
+                    } && voices.drop(layers.size).all { v -> v.beats.all { it.notes.length.toInt() == 0 } } &&
+                    (bar.draftMarker == null || voices.first().beats.any { it.text == bar.draftMarker }),
+                    "${track.name} 第 ${bar.number} 小节回读后拍号、节奏、音符数量或校对标记发生变化，请核对原谱。")
             }
         }
     }
@@ -116,92 +134,111 @@ internal object PdfTabGp {
             stringTuning = Tuning("", pitches, tuning == source.standardPitches)
             showStandardNotation = false
         }
-        var previous = emptyMap<Int, Int>()
+        val layerCount = if (source.bars.any { it.activeSplit != null }) 2 else 1
+        val origins = Array(layerCount) { emptyMap<Int, Int>() }
         for (measure in source.bars) {
             val bar = Bar()
             if (source.isBass) bar.clef = Clef.F4
-            val voice = Voice()
             staff.addBar(bar)
-            bar.addVoice(voice)
-            // GP FreeText belongs to a beat, so simultaneous tracks can carry different warnings.
-            var marker = measure.draftMarker
-            for (event in measure.beats) {
-                val beat = Beat().apply {
-                    if (marker != null && event.grace == null) {
-                        text = marker
-                        marker = null
-                    }
-                    duration = durations.getValue(event.denominator)
-                    dots = event.dots.toDouble()
-                    graceType = when (event.grace) {
-                        PdfGrace.BEFORE_BEAT -> GraceType.BeforeBeat
-                        PdfGrace.ON_BEAT -> GraceType.OnBeat
-                        null -> GraceType.None
-                    }
-                    if (event.triplet) { tupletNumerator = 3.0; tupletDenominator = 2.0 }
-                    event.tremoloMarks?.let { count ->
-                        tremoloPicking = TremoloPickingEffect().apply { marks = count.toDouble() }
-                    }
-                    event.whammy?.let {
-                        addWhammyBarPoint(BendPoint(0.0, it.start.toDouble()))
-                        // GP stores intermediate points even for a straight line. Repeat the end
-                        // there to keep the exporter from rounding a fractional midpoint.
-                        addWhammyBarPoint(BendPoint(if (it.middle == null) 60.0 else 30.0,
-                            (it.middle ?: it.end).toDouble()))
-                        addWhammyBarPoint(BendPoint(60.0, it.end.toDouble()))
-                    }
+            val layers = measure.layers
+            for (i in origins.indices) {
+                val voice = Voice()
+                bar.addVoice(voice)
+                val events = layers.getOrNull(i)
+                // Preserve the voice index without adding an audible rest to a pickup.
+                if (events == null) {
+                    voice.addBeat(Beat().apply { isEmpty = true; duration = Duration.Whole })
+                    origins[i] = emptyMap()
+                    continue
                 }
-                voice.addBeat(beat)
-                for (fretted in event.notes) {
-                    pdfRequire(fretted.string in 1..source.strings)
-                    beat.addNote(Note().apply {
-                        string = fretted.string.toDouble()
-                        fret = fretted.fret.toDouble()
-                        isDead = fretted.dead
-                        isPalmMute = fretted.palmMute
-                        isTieDestination = fretted.tied && (!draft || !fretted.dead) && previous[fretted.string] == fretted.fret
-                        isGhost = fretted.ghost
-                        slideInType = when (fretted.slideIn) {
-                            PdfSlideIn.BELOW -> SlideInType.IntoFromBelow
-                            PdfSlideIn.ABOVE -> SlideInType.IntoFromAbove
-                            null -> SlideInType.None
-                        }
-                        slideOutType = when (fretted.slideOut) {
-                            PdfSlideOut.SHIFT -> SlideOutType.Shift
-                            PdfSlideOut.LEGATO -> SlideOutType.Legato
-                            PdfSlideOut.UP -> SlideOutType.OutUp
-                            PdfSlideOut.DOWN -> SlideOutType.OutDown
-                            null -> SlideOutType.None
-                        }
-                        vibrato = when (fretted.vibrato) {
-                            PdfVibrato.SLIGHT -> VibratoType.Slight
-                            PdfVibrato.WIDE -> VibratoType.Wide
-                            null -> VibratoType.None
-                        }
-                        isHammerPullOrigin = fretted.hammerPull
-                        isLetRing = fretted.letRing
-                        fretted.harmonic?.let {
-                            harmonicType = when (it.kind) {
-                                PdfHarmonicKind.NATURAL -> HarmonicType.Natural
-                                PdfHarmonicKind.ARTIFICIAL -> HarmonicType.Artificial
-                                PdfHarmonicKind.PINCH -> HarmonicType.Pinch
-                                PdfHarmonicKind.TAP -> HarmonicType.Tap
-                                PdfHarmonicKind.SEMI -> HarmonicType.Semi
-                                PdfHarmonicKind.FEEDBACK -> HarmonicType.Feedback
-                            }
-                            harmonicValue = it.node
-                        }
-                        fretted.bend?.let { bend ->
-                            addBendPoint(BendPoint(0.0, bend.start.toDouble()))
-                            bend.middle?.let { addBendPoint(BendPoint(30.0, it.toDouble())) }
-                            addBendPoint(BendPoint(60.0, bend.end.toDouble()))
-                        }
-                    })
-                }
-                // A clipped range starts with no origin. Inserted rests must also break ties.
-                val origins = if (draft) event.notes.filterNot { it.dead } else event.notes
-                previous = origins.associate { it.string to it.fret }
+                val marker = measure.draftMarker.takeIf { i == 0 }
+                origins[i] = addVoice(voice, events, source, marker, origins[i], draft)
             }
         }
+    }
+
+    private fun addVoice(voice: Voice, events: List<PdfTabBeat>, source: PdfTabTrack, label: String?,
+                         initial: Map<Int, Int>, draft: Boolean): Map<Int, Int> {
+        var previous = initial
+        // GP FreeText belongs to a beat, so simultaneous tracks can carry different warnings.
+        var marker = label
+        for (event in events) {
+            val beat = Beat().apply {
+                if (marker != null && event.grace == null) {
+                    text = marker
+                    marker = null
+                }
+                duration = durations.getValue(event.denominator)
+                dots = event.dots.toDouble()
+                graceType = when (event.grace) {
+                    PdfGrace.BEFORE_BEAT -> GraceType.BeforeBeat
+                    PdfGrace.ON_BEAT -> GraceType.OnBeat
+                    null -> GraceType.None
+                }
+                if (event.triplet) { tupletNumerator = 3.0; tupletDenominator = 2.0 }
+                event.tremoloMarks?.let { count ->
+                    tremoloPicking = TremoloPickingEffect().apply { marks = count.toDouble() }
+                }
+                event.whammy?.let {
+                    addWhammyBarPoint(BendPoint(0.0, it.start.toDouble()))
+                    // GP stores intermediate points even for a straight line. Repeat the end
+                    // there to keep the exporter from rounding a fractional midpoint.
+                    addWhammyBarPoint(BendPoint(if (it.middle == null) 60.0 else 30.0,
+                        (it.middle ?: it.end).toDouble()))
+                    addWhammyBarPoint(BendPoint(60.0, it.end.toDouble()))
+                }
+            }
+            voice.addBeat(beat)
+            for (fretted in event.notes) {
+                pdfRequire(fretted.string in 1..source.strings)
+                beat.addNote(Note().apply {
+                    string = fretted.string.toDouble()
+                    fret = fretted.fret.toDouble()
+                    isDead = fretted.dead
+                    isPalmMute = fretted.palmMute
+                    isTieDestination = fretted.tied && (!draft || !fretted.dead) && previous[fretted.string] == fretted.fret
+                    isGhost = fretted.ghost
+                    slideInType = when (fretted.slideIn) {
+                        PdfSlideIn.BELOW -> SlideInType.IntoFromBelow
+                        PdfSlideIn.ABOVE -> SlideInType.IntoFromAbove
+                        null -> SlideInType.None
+                    }
+                    slideOutType = when (fretted.slideOut) {
+                        PdfSlideOut.SHIFT -> SlideOutType.Shift
+                        PdfSlideOut.LEGATO -> SlideOutType.Legato
+                        PdfSlideOut.UP -> SlideOutType.OutUp
+                        PdfSlideOut.DOWN -> SlideOutType.OutDown
+                        null -> SlideOutType.None
+                    }
+                    vibrato = when (fretted.vibrato) {
+                        PdfVibrato.SLIGHT -> VibratoType.Slight
+                        PdfVibrato.WIDE -> VibratoType.Wide
+                        null -> VibratoType.None
+                    }
+                    isHammerPullOrigin = fretted.hammerPull
+                    isLetRing = fretted.letRing
+                    fretted.harmonic?.let {
+                        harmonicType = when (it.kind) {
+                            PdfHarmonicKind.NATURAL -> HarmonicType.Natural
+                            PdfHarmonicKind.ARTIFICIAL -> HarmonicType.Artificial
+                            PdfHarmonicKind.PINCH -> HarmonicType.Pinch
+                            PdfHarmonicKind.TAP -> HarmonicType.Tap
+                            PdfHarmonicKind.SEMI -> HarmonicType.Semi
+                            PdfHarmonicKind.FEEDBACK -> HarmonicType.Feedback
+                        }
+                        harmonicValue = it.node
+                    }
+                    fretted.bend?.let { bend ->
+                        addBendPoint(BendPoint(0.0, bend.start.toDouble()))
+                        bend.middle?.let { addBendPoint(BendPoint(30.0, it.toDouble())) }
+                        addBendPoint(BendPoint(60.0, bend.end.toDouble()))
+                    }
+                })
+            }
+            // A clipped range starts with no origin. Inserted rests must also break ties.
+            val origins = if (draft) event.notes.filterNot { it.dead } else event.notes
+            previous = origins.associate { it.string to it.fret }
+        }
+        return previous
     }
 }

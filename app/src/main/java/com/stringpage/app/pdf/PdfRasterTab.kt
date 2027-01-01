@@ -34,7 +34,15 @@ internal class PdfRasterTab(private val glyphs: PdfRasterGlyphs) {
         val detected = PdfRasterLayout.staves(straight, recoverFaintStrings = print == null)
         val reconstructed = print?.recoverStaves(detected, straight.width).orEmpty()
         val layout = print?.takeIf { it.matches(reconstructed, straight.width) }
-        val systems = if (layout == null) detected else reconstructed.filter {
+        val systems = if (layout == null) detected.filterIndexed { idx, candidate ->
+            // Four or five lines of the upper staff, or a beam above them,
+            // can resemble a second TAB. Drop only a confirmed overlap.
+            val below = detected.getOrNull(idx + 1) ?: return@filterIndexed true
+            if (candidate.gap >= below.gap * .90 || below.top - candidate.bottom > below.gap * 13)
+                return@filterIndexed true
+            val notation = PdfPairedRhythm.joinedNotation(straight, below) ?: return@filterIndexed true
+            candidate.bottom < notation.top || candidate.top > notation.top + 4 * notation.gap
+        } else reconstructed.filter {
             it.rows.size != 5 || PdfRasterLayout.hasTabGaps(straight, it)
         }
         pdfRequire(systems.isNotEmpty(), "未找到带品位的 TAB 谱。请选择清晰、平直的四弦、五弦贝斯谱或六弦谱。")
@@ -52,7 +60,15 @@ internal class PdfRasterTab(private val glyphs: PdfRasterGlyphs) {
             // The next system's printed measure numbers can sit immediately below this rhythm lane.
             val rhythmEnd = next?.let { (it.top - it.gap * 1.6).coerceIn(staff.bottom + staff.gap * 3.1, maxRhythmY) }
                 ?: maxRhythmY
-            Strip(straight, staff, outlined, frets, boxes, rhythm, rhythmEnd.roundToInt())
+            // Key signatures and high notes on the following staff can look
+            // like downward stems on the current TAB.
+            val nextNotation = if (next != null && layout == null && next.top - maxRhythmY < next.gap * 13)
+                PdfPairedRhythm.findStaff(straight, next, next.edges.first(), next.edges.last())
+                    ?.takeIf { it.top > staff.bottom } else null
+            val cutoff = nextNotation?.let { (it.top - it.gap * 2.2).coerceAtLeast(staff.bottom + staff.gap * .58 + 2) }
+                ?: maxRhythmY
+            Strip(straight, staff, outlined, frets, boxes, rhythm, minOf(rhythmEnd, cutoff).roundToInt(),
+                cutoff.roundToInt())
         }
         val first = strips.first()
         val standardMeter = if (inherited == null && !first.outlined) readMeter(first) else null
@@ -88,7 +104,8 @@ internal class PdfRasterTab(private val glyphs: PdfRasterGlyphs) {
                     region.copy(bounds = box.copy(top = box.top + offset, bottom = box.bottom + offset))
                 })
             })
-        }) to meter
+        }) to recognized.bars.last().let { meter.copy(meter = it.writtenPickupMeter ?: it.meter,
+            needsConfirmation = it.provisionalMeter) }
     }
 
     private fun readBars(
@@ -96,6 +113,7 @@ internal class PdfRasterTab(private val glyphs: PdfRasterGlyphs) {
         preceding: List<PdfTabNote>, fretSamples: PdfPageFretSamples
     ): List<PdfTabBar> {
         val bars = ArrayList<PdfTabBar>()
+        var activeMeter = meter
         var pendingTies = emptySet<Pair<Int, Int>>()
         for (strip in strips) {
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
@@ -109,10 +127,16 @@ internal class PdfRasterTab(private val glyphs: PdfRasterGlyphs) {
             for ((index, pair) in edges.zipWithNext().withIndex()) {
                 val (left, right) = pair
                 val hasSignature = inherited == null && bars.isEmpty() && !meter.needsConfirmation
+                // A time change in the notation staff belongs to this bar and its successors.
+                // It occupies no space on the TAB itself.
+                val upperMeter = if (!strip.outlined && !meter.printedStyle && !hasSignature)
+                    PdfPairedMeter.read(strip.image, strip.staff, left, right, glyphs) else null
+                if (upperMeter != null) activeMeter = MeterResult(upperMeter, false)
                 val previous = bars.lastOrNull()?.beats?.lastOrNull()?.notes ?: preceding.takeIf { bars.isEmpty() }.orEmpty()
-                val reading = readBar(strip, left, right, index == 0, hasSignature, start + bars.size, page, meter.meter, mutes,
+                val reading = readBar(strip, left, right, index == 0, hasSignature, start + bars.size, page, activeMeter.meter, mutes,
                     vibratos, harmonics,
-                    strip.outlined, meter.printedStyle, printedMeter?.end?.takeIf { hasSignature }, previous, fretSamples)
+                    strip.outlined, meter.printedStyle, printedMeter?.end?.takeIf { hasSignature }, previous, fretSamples,
+                    openingSignature = bars.isEmpty() && upperMeter != null)
                 val bar = reading.bar
                 // A courtesy meter at the right edge of a paired staff can leave a very narrow
                 // empty TAB frame. Do not turn that margin into a full measure of silence.
@@ -129,7 +153,7 @@ internal class PdfRasterTab(private val glyphs: PdfRasterGlyphs) {
                     }
                 }
                 pendingTies = reading.outgoingTies
-                bars.add(bar.copy(provisionalMeter = meter.needsConfirmation, scanned = true))
+                bars.add(bar.copy(provisionalMeter = activeMeter.needsConfirmation, scanned = true))
             }
         }
         pdfRequire(bars.isNotEmpty(), "扫描页上没有可识别的小节。")
@@ -259,7 +283,7 @@ internal class PdfRasterTab(private val glyphs: PdfRasterGlyphs) {
         strip: Strip, left: Int, right: Int, startsSystem: Boolean, hasSignature: Boolean, number: Int, page: Int,
         meter: PdfMeter, mutes: List<ClosedFloatingPointRange<Double>>, vibratos: List<PdfRasterVibrato.Mark>,
         harmonics: List<PdfRasterHarmonics.Mark>, outlined: Boolean, printedStyle: Boolean, signatureEnd: Int?,
-        preceding: List<PdfTabNote>, fretSamples: PdfPageFretSamples
+        preceding: List<PdfTabNote>, fretSamples: PdfPageFretSamples, openingSignature: Boolean
     ): BarReading {
         val g = strip.staff.gap
         val innerLeft = signatureEnd ?: (left + (g * when {
@@ -349,16 +373,21 @@ internal class PdfRasterTab(private val glyphs: PdfRasterGlyphs) {
             unmatched.isNotEmpty()) {
             val digits = PdfTabFretsOnly.read(strip.staff, field, glyphs, strip.image)
             if (digits != null) {
-                val timing = PdfPairedRhythm.read(strip.image, strip.staff, left, right, digits.centers, meter)
-                    ?.takeIf { it.size == digits.groups.size && pdfBeatsFit(it, meter) }
-                val events = if (timing == null) {
-                    val notes = digits.groups.map { PdfTabBeat(4, it) }
-                    PdfAutoRepair.estimate(notes, meter) ?: notes
-                } else timing.zip(digits.groups) { rhythm, notes -> rhythm.copy(notes = notes) }
-                val reason = if (timing == null) PdfTabFretsOnly.ESTIMATED else PdfTabFretsOnly.PAIRED
+                val timing = PdfPairedTiming.resolve(strip.image, strip.staff, left, right, digits, meter, openingSignature)
+                val split = if (timing == null && digits.unread.isEmpty()) {
+                    PdfPairedVoices.read(strip.image, strip.staff, left, right, digits, meter)?.takeIf { parts ->
+                        pdfBeatsFit(parts.timeline, meter) &&
+                            parts.timeline.filter { it.notes.isNotEmpty() }.map { it.notes } == digits.groups
+                    }
+                } else null
+                val usedMeter = timing?.meter ?: meter
+                val events = timing?.beats ?: split?.timeline ?: digits.groups.map { PdfTabBeat(4, it) }.let {
+                    PdfAutoRepair.estimate(it, meter) ?: it
+                }
+                val reason = if (timing == null && split == null) PdfTabFretsOnly.ESTIMATED else PdfTabFretsOnly.PAIRED
                 return BarReading(PdfTabBar(number, page, bounds, events,
-                    (digits.unread.map { it.label } + reason).distinct(), emptyList(), meter,
-                    reviewRegions = digits.unread))
+                    (digits.unread.map { it.label } + reason).distinct(), emptyList(), usedMeter,
+                    reviewRegions = digits.unread, writtenPickupMeter = meter.takeIf { it != usedMeter }, splitVoices = split))
             }
         }
         if (unmatched.isNotEmpty()) issues.add(unreadSymbol)
@@ -1031,7 +1060,7 @@ internal class PdfRasterTab(private val glyphs: PdfRasterGlyphs) {
         val staff = strip.staff
         val gap = staff.gap
         val low = staff.bottom + (gap * 0.32).roundToInt()
-        val high = (staff.bottom + gap * 4.15).roundToInt().coerceAtMost(image.height - 1)
+        val high = minOf((staff.bottom + gap * 4.15).roundToInt(), strip.stemEnd, image.height - 1)
         val strokes = HashMap<Int, Stem>()
         val confidence = DoubleArray(right - left)
         for (x in left until right) {
@@ -1378,7 +1407,7 @@ internal class PdfRasterTab(private val glyphs: PdfRasterGlyphs) {
 
 
     private class Strip(val image: PdfRasterImage, val staff: RasterTabStaff, val outlined: Boolean, val frets: PdfPrintFrets?,
-                        val artwork: List<PdfBox>, val rhythm: List<PdfBox>, val rhythmEnd: Int) {
+                        val artwork: List<PdfBox>, val rhythm: List<PdfBox>, val rhythmEnd: Int, val stemEnd: Int) {
         private val longLines = HashMap<Int, List<IntRange>>()
         init {
             val minRun = ceil(staff.gap * 1.48).toInt()

@@ -200,8 +200,8 @@ android {
         applicationId = "com.stringpage.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 75
-        versionName = "1.39.13"
+        versionCode = 76
+        versionName = "1.39.14"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64") }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_static" } }

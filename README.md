@@ -4,7 +4,9 @@
 
 An Android Guitar Pro score reader, practice player, and touch editor for phones and tablets.
 
-当前源码版本 **1.39.13** · 最低系统 **Android 8.0 / API 26** · 项目代码 [MIT](LICENSE)
+当前源码版本 **1.39.14** · 最低系统 **Android 8.0 / API 26** · 项目代码 [MIT](LICENSE)
+
+1.39.14 改进 [PDF 转 GP 的节奏识别](docs/USER_GUIDE.md#pdf-转-gp-校对)。当五线谱和 TAB 上下对齐时，弦页会读取五线谱中的音符时值和休止位置，匹配下方弦品，并尝试保留弱起、换拍和部分双声部节奏。[查看更新说明](docs/RELEASE_1.39.14.md)
 
 1.39.13 默认启用 [PDF 转 GP 自动转换](docs/USER_GUIDE.md#pdf-转-gp-校对)。有存疑小节时可以先试听、保存带标记的 GP 草稿，再从转换报告跳到原谱核对。也可切换到「精确校对」。[查看更新说明](docs/RELEASE_1.39.13.md)
 
@@ -40,11 +42,11 @@ An Android Guitar Pro score reader, practice player, and touch editor for phones
 
 ## 下载与安装
 
-**[直接下载 StringPage 1.39.13 APK](https://github.com/TOGETOGE01/StringPage/releases/download/v1.39.13/StringPage-1.39.13.apk)** · [发布附件](https://github.com/TOGETOGE01/StringPage/releases/tag/v1.39.13) · [所有版本](https://github.com/TOGETOGE01/StringPage/releases)
+**[直接下载 StringPage 1.39.14 APK](https://github.com/TOGETOGE01/StringPage/releases/download/v1.39.14/StringPage-1.39.14.apk)** · [发布附件](https://github.com/TOGETOGE01/StringPage/releases/tag/v1.39.14) · [所有版本](https://github.com/TOGETOGE01/StringPage/releases)
 
 下载 `.apk` 文件到安卓设备安装，最低 Android 8.0。该安装包包含 ARM64、ARMv7、x86 和 x86_64，沿用项目发布签名。Release 页面中的 `Source code` 是源码压缩包，直接安装请选 APK 附件。
 
-SHA-256 为 `30298e97160e0b2f76e5971d3953adc9f27b161d0fc8bd566219617adbccb1b3`。可下载 [SHA-256 校验文件](https://github.com/TOGETOGE01/StringPage/releases/download/v1.39.13/SHA256-1.39.13.txt)。
+SHA-256 为 `46558b1f1c2f9a48c66fda71af9f1d8b65ec9b271bfe0afdc79686fbd614745d`。可下载 [SHA-256 校验文件](https://github.com/TOGETOGE01/StringPage/releases/download/v1.39.14/SHA256-1.39.14.txt)。
 
 **[下载 Strat-Guitar 电吉他音色库（.gp7bank，52.8 MiB）](https://github.com/TOGETOGE01/StringPage/releases/download/v1.35.0/Strat-Guitar.gp7bank)** · [音色库获取与导入指南](docs/USER_GUIDE.md#音色库管理与单音试听)
 
