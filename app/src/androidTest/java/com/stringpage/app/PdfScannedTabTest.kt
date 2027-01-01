@@ -57,6 +57,42 @@ import org.junit.runner.RunWith
 class PdfScannedTabTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
+    @Test fun noStemTabPreservesFretGroupsAndDoesNotSplitAtThePlaybackCursor() {
+        val bitmap = Bitmap.createBitmap(900, 320, Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.eraseColor(Color.WHITE)
+            val canvas = Canvas(bitmap)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.BLACK
+                strokeWidth = 2f
+                textSize = 26f
+                textAlign = Paint.Align.CENTER
+            }
+            val rows = (0..5).map { 98 + it * 24 }
+            for (y in rows) canvas.drawLine(36f, y.toFloat(), 864f, y.toFloat(), paint)
+            for (x in listOf(36f, 864f)) canvas.drawLine(x, 98f, x, 218f, paint)
+            fun number(column: Float, row: Int, value: String) {
+                val y = rows[row].toFloat()
+                paint.color = Color.WHITE
+                canvas.drawRect(column - 20, y - 5, column + 20, y + 5, paint)
+                paint.color = Color.BLACK
+                canvas.drawText(value, column, y + 9, paint)
+            }
+            number(168f, 0, "7")
+            number(332f, 2, "12")
+            number(332f, 3, "9")
+            number(512f, 1, "5")
+            number(715f, 2, "3")
+            paint.color = Color.rgb(30, 178, 151)
+            canvas.drawLine(420f, 40f, 420f, 218f, paint)
+            val img = AndroidRasterGlyphs.bitmapToInk(bitmap, ignorePlayhead = true)
+            val bar = PdfRasterTab(AndroidRasterGlyphs.load(context.assets)).recognize(img, 1, 1).first.bars.single()
+            assertEquals(listOf(listOf(7), listOf(9, 12), listOf(5), listOf(3)), bar.beats.map { b -> b.notes.map { it.fret } })
+            assertTrue(bar.issues.any { it.contains("估算") })
+            assertTrue(com.stringpage.app.pdf.pdfBeatsFit(bar.beats, bar.meter))
+        } finally { bitmap.recycle() }
+    }
+
     @Test fun samePageFretRecoveryRequiresTwoMeasuresAndRejectsConflictingGlyphs() {
         val pixels = ByteArray(10 * 14) { i ->
             val x = i % 10

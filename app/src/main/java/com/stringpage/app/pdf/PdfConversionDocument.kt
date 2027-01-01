@@ -23,9 +23,16 @@ internal class PdfConversionDocument(private val file: File, bytes: ByteArray, a
     private val raster by lazy { PdfRasterTab(AndroidRasterGlyphs.load(assets)) }
     private val pages = ArrayList<Result<PdfTabResult>>()
     private val uprightRotation = IntArray(pageCount)
+    private val recoveredByPage = IntArray(pageCount) { -1 }
     private var meter: PdfRasterTab.MeterResult? = null
     private var rasterTempo: Int? = null
     private var nextBar = 1
+
+    /** One-based source pages. Count each rescan attempt once, including inconclusive attempts. */
+    internal fun rescanSummary(pages: Set<Int>): Pair<Int, Int> {
+        val counts = pages.mapNotNull { page -> recoveredByPage.getOrNull(page - 1)?.takeIf { it >= 0 } }
+        return counts.size to counts.sum()
+    }
 
     fun preview(page: Int): Bitmap {
         pdfRequire(page in 1..pageCount, "请选择有效页码。")
@@ -73,22 +80,12 @@ internal class PdfConversionDocument(private val file: File, bytes: ByteArray, a
         } == true
         if (upright) uprightRotation[page - 1] = -angle
         val (original, signature) = recognizeRaster(page, 2_600, hints, preceding)
-        var result = original
-        val outlined = hints?.confirmed == true
-        // A handful of recognized notes alone does not establish that a scanned page is rhythmic TAB.
-        val hasReadableRhythm = original.bars.count { bar ->
-            bar.issues.isEmpty() && bar.beats.any { it.notes.isNotEmpty() && it.denominator > 1 }
-        } >= 2
-        if ((outlined || hasReadableRhythm) && original.bars.any { it.issues.isNotEmpty() }) {
-            val rescans = ArrayList<PdfTabResult>()
-            for (edge in listOf(3_200, 2_950, 3_500)) {
-                checkCancelled()
-                try { rescans.add(recognizeRaster(page, edge, hints, preceding).first) }
-                catch (_: PdfConversionException) { continue }
-                result = PdfRasterRescan.combine(original, rescans, preceding, requireConsensus = !outlined)
-                if (result.bars.none { it.issues.isNotEmpty() }) break
-            }
+        var attempted = false
+        var result = PdfRasterRescan.recover(original, preceding, hints?.confirmed == true) { edge ->
+            attempted = true
+            recognizeRaster(page, edge, hints, preceding).first
         }
+        if (attempted) recoveredByPage[page - 1] = PdfRasterRescan.recoveredCount(original, result)
         if (hints?.confirmed == true) printed = true
         meter = signature
         rasterTempo = result.bpm ?: rasterTempo
@@ -116,7 +113,7 @@ internal class PdfConversionDocument(private val file: File, bytes: ByteArray, a
         catch (_: java.io.IOException) { throw PdfConversionException("无法读取第 $page 页的谱面图像。") }
         catch (_: IllegalStateException) { throw PdfConversionException("无法渲染第 $page 页的谱面图像。") }
         return try {
-            raster.recognize(AndroidRasterGlyphs.bitmapToInk(image), page, nextBar, meter, hints, preceding)
+            raster.recognize(AndroidRasterGlyphs.bitmapToInk(image, ignorePlayhead = true), page, nextBar, meter, hints, preceding)
         } finally { image.recycle() }
     }
 

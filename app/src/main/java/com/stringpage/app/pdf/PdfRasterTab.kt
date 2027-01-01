@@ -114,6 +114,12 @@ internal class PdfRasterTab(private val glyphs: PdfRasterGlyphs) {
                     vibratos, harmonics,
                     strip.outlined, meter.printedStyle, printedMeter?.end?.takeIf { hasSignature }, previous, fretSamples)
                 val bar = reading.bar
+                // A courtesy meter at the right edge of a paired staff can leave a very narrow
+                // empty TAB frame. Do not turn that margin into a full measure of silence.
+                if (index > 0 && right == edges.last() && right - left < strip.staff.gap * 1.95 &&
+                    !strip.outlined && !meter.printedStyle && bar.beats.none { it.notes.isNotEmpty() } &&
+                    bar.reviewRegions.isEmpty() &&
+                    PdfPairedRhythm.isCourtesyMargin(strip.image, strip.staff, left, right)) continue
                 if (pendingTies.isNotEmpty()) {
                     val destinations = bar.beats.firstOrNull()?.notes.orEmpty().filter { it.tied && !it.dead }
                     if (pendingTies.all { (string, fret) -> destinations.any { it.string == string && it.fret == fret } }) {
@@ -337,6 +343,22 @@ internal class PdfRasterTab(private val glyphs: PdfRasterGlyphs) {
                 if (rest != null) onsets.add(Onset(box.midX, PdfTabBeat(rest, emptyList())))
                 else if (whole != null || isOval(strip, box)) addFretted(patch, null, whole)
                 else unmatched.add(patch)
+            }
+        }
+        if (!outlined && !printedStyle && stems.isEmpty() && onsets.none { it.beat.notes.isNotEmpty() } &&
+            unmatched.isNotEmpty()) {
+            val digits = PdfTabFretsOnly.read(strip.staff, field, glyphs, strip.image)
+            if (digits != null) {
+                val timing = PdfPairedRhythm.read(strip.image, strip.staff, left, right, digits.centers, meter)
+                    ?.takeIf { it.size == digits.groups.size && pdfBeatsFit(it, meter) }
+                val events = if (timing == null) {
+                    val notes = digits.groups.map { PdfTabBeat(4, it) }
+                    PdfAutoRepair.estimate(notes, meter) ?: notes
+                } else timing.zip(digits.groups) { rhythm, notes -> rhythm.copy(notes = notes) }
+                val reason = if (timing == null) PdfTabFretsOnly.ESTIMATED else PdfTabFretsOnly.PAIRED
+                return BarReading(PdfTabBar(number, page, bounds, events,
+                    (digits.unread.map { it.label } + reason).distinct(), emptyList(), meter,
+                    reviewRegions = digits.unread))
             }
         }
         if (unmatched.isNotEmpty()) issues.add(unreadSymbol)

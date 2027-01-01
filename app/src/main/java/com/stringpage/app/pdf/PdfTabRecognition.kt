@@ -37,7 +37,9 @@ internal data class PdfTabBar(
     val bpm: Int? = null,
     val provisionalMeter: Boolean = false,
     val scanned: Boolean = false,
-    val reviewRegions: List<PdfReviewRegion> = emptyList()
+    val reviewRegions: List<PdfReviewRegion> = emptyList(),
+    val draftMarker: String? = null,
+    val invalidCorrection: Boolean = false
 )
 
 internal data class PdfReviewRegion(val bounds: PdfBox, val label: String)

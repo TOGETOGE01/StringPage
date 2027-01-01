@@ -4,14 +4,57 @@ import kotlin.math.abs
 
 /** A second raster size can separate symbols or recover a thin stroke lost to pixel rounding. */
 internal object PdfRasterRescan {
+    /** A partial reading with several independent fret/stem pairs can justify a second look
+     * even if every bar is short. It is not sufficient evidence to change the barlines. */
+    fun recover(original: PdfTabResult, preceding: List<PdfTabNote>, outlined: Boolean,
+                rescan: (longestEdge: Int) -> PdfTabResult): PdfTabResult {
+        if (!original.scanned || original.tracks.size != 1 || original.bars.none { it.issues.isNotEmpty() }) return original
+        val rhythmic = original.bars.map { bar ->
+            bar.beats.count { it.grace == null && it.notes.isNotEmpty() && it.denominator > 1 }
+        }
+        val established = outlined || original.bars.indices.count { rhythmic[it] > 0 && readable(original.bars[it]) } >= 2
+        if (!established && rhythmic.sum() < 4) return original
+
+        val rescans = ArrayList<PdfTabResult>()
+        var result = original
+        val edges = if (established) intArrayOf(3_200, 2_950, 3_500) else intArrayOf(3_200, 2_950)
+        for (edge in edges) {
+            checkCancelled()
+            val next = try { rescan(edge) } catch (_: PdfConversionException) {
+                if (!established) break
+                continue
+            }
+            // With a two-pass budget, stop as soon as two matching readings become impossible.
+            if (!established && (!next.scanned || next.tracks.singleOrNull()?.strings != original.tracks.single().strings ||
+                next.bars.none { bar -> (readable(bar) || paired(bar)) && bar.beats.any { it.notes.isNotEmpty() } })) break
+            rescans.add(next)
+            if (!outlined && rescans.size < 2) continue
+            result = combine(original, rescans, preceding, requireConsensus = !outlined, allowBoundaryRecovery = established)
+            if (result.bars.none { it.issues.isNotEmpty() }) break
+        }
+        return result
+    }
+
+    /** Only count direct replacements at their original positions, never inferred partitions. */
+    fun recoveredCount(original: PdfTabResult, result: PdfTabResult): Int {
+        if (original.bars.size != result.bars.size) return 0
+        return original.bars.indices.count { index ->
+            val before = original.bars[index]
+            val after = result.bars[index]
+            before.issues.isNotEmpty() && before.page == after.page && before.number == after.number &&
+                before.bounds == after.bounds && before.meter == after.meter &&
+                (readable(after) || !paired(before) && paired(after))
+        }
+    }
+
     fun combine(original: PdfTabResult, rescans: List<PdfTabResult>, preceding: List<PdfTabNote>,
-                requireConsensus: Boolean = false): PdfTabResult {
+                requireConsensus: Boolean = false, allowBoundaryRecovery: Boolean = true): PdfTabResult {
         val track = original.tracks.singleOrNull() ?: return original
         if (!original.scanned || rescans.isEmpty()) return original
         val alternatives = rescans.filter {
             it.scanned && it.pageWidth > 0 && it.tracks.singleOrNull()?.strings == track.strings
         }
-        val source = if (requireConsensus && alternatives.size >= 2) {
+        val source = if (allowBoundaryRecovery && requireConsensus && alternatives.size >= 2) {
             recoverMissingBoundaries(track.bars, original.pageWidth, alternatives, preceding)
         } else track.bars
         val aligned = alternatives.mapNotNull { candidate ->
@@ -33,7 +76,22 @@ internal object PdfRasterRescan {
         val bars = source.toMutableList()
         for ((index, current) in source.withIndex()) {
             if (current.issues.isEmpty()) continue
-            val clean = aligned.mapNotNull { it[index] }.filter(::readable)
+            val readings = aligned.mapNotNull { it[index] }
+            val clean = readings.filter(::readable)
+            if (clean.isEmpty() && current.issues.contains(PdfTabFretsOnly.ESTIMATED)) {
+                // A differently sized image may resolve a beam or stem. Keep the warning
+                // and the original fingerings, and only replace an estimated duration.
+                val paired = readings.filter { possible ->
+                    paired(possible) && possible.beats.size == current.beats.size &&
+                        possible.beats.indices.all { i -> possible.beats[i].notes == current.beats[i].notes }
+                }
+                if (paired.isNotEmpty() && paired.all { it.beats == paired.first().beats }) {
+                    bars[index] = current.copy(beats = paired.first().beats, issues = current.issues.map {
+                        if (it == PdfTabFretsOnly.ESTIMATED) PdfTabFretsOnly.PAIRED else it
+                    })
+                }
+                continue
+            }
             val candidate = clean.groupBy { it.beats }.maxByOrNull { it.value.size }?.value?.firstOrNull() ?: continue
             val known = current.beats.any { it.notes.isNotEmpty() }
             val sounding = candidate.beats.any { it.notes.isNotEmpty() }
@@ -46,7 +104,8 @@ internal object PdfRasterRescan {
             if (!tiesMatch(incoming, candidate.beats.firstOrNull())) continue
             val next = bars.getOrNull(index + 1)
             if (next != null && !tiesMatch(candidate.beats.lastOrNull()?.notes.orEmpty(), next.beats.firstOrNull())) continue
-            bars[index] = current.copy(beats = candidate.beats, issues = emptyList(), review = candidate.review, reviewRegions = emptyList())
+            bars[index] = current.copy(beats = candidate.beats, issues = emptyList(),
+                review = (current.review + candidate.review).distinct(), reviewRegions = emptyList())
         }
         return original.copy(tracks = listOf(track.copy(bars = bars)))
     }
@@ -106,13 +165,16 @@ internal object PdfRasterRescan {
         }
     }
 
+    private fun paired(bar: PdfTabBar): Boolean =
+        bar.issues.singleOrNull() == PdfTabFretsOnly.PAIRED && pdfBeatsFit(bar.beats, bar.meter)
+
     private fun readable(bar: PdfTabBar): Boolean =
         bar.issues.isEmpty() && bar.beats.isNotEmpty() && pdfBeatsFit(bar.beats, bar.meter)
 
     private fun aligned(a: PdfTabBar, b: PdfTabBar, originalWidth: Double, candidateWidth: Double): Boolean {
         fun close(x: Double, y: Double) = abs(x / originalWidth - y / candidateWidth) < 0.006
         return a.page == b.page && a.meter == b.meter && close(a.bounds.left, b.bounds.left) &&
-            close(a.bounds.right, b.bounds.right) && close(a.bounds.top, b.bounds.top)
+            close(a.bounds.right, b.bounds.right) && close(a.bounds.top, b.bounds.top) && close(a.bounds.bottom, b.bounds.bottom)
     }
 
     private fun keepsKnownNotes(current: List<PdfTabBeat>, candidate: List<PdfTabBeat>): Boolean {

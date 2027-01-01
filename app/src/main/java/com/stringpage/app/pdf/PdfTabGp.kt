@@ -3,6 +3,8 @@ package com.stringpage.app.pdf
 
 import alphaTab.Settings
 import alphaTab.collections.DoubleList
+import alphaTab.core.ecmaScript.Uint8Array
+import alphaTab.importer.ScoreLoader
 import alphaTab.model.Automation
 import alphaTab.model.Bar
 import alphaTab.model.Beat
@@ -31,7 +33,7 @@ internal object PdfTabGp {
     fun encode(title: String, bpm: Int, bars: List<PdfTabBar>): ByteArray = encodeTracks(
         title, bpm, listOf(PdfTabTrack("吉他", 6, PdfTabTuning.standard(6), bars)))
 
-    fun encodeTracks(title: String, bpm: Int, tracks: List<PdfTabTrack>): ByteArray {
+    fun encodeTracks(title: String, bpm: Int, tracks: List<PdfTabTrack>, verifyAsDraft: Boolean = false): ByteArray {
         pdfRequire(bpm in 20..400, "请输入 20 到 400 之间的 BPM。")
         pdfRequire(tracks.size in 1..15, "一次可导出 1 到 15 个声部。")
         val master = tracks.first().bars
@@ -40,7 +42,22 @@ internal object PdfTabGp {
                 bar.issues.isEmpty() && bar.beats.isNotEmpty() && bar.number == reference.number && bar.meter == reference.meter
             }
         }, "所选范围含有无法确认的小节，或声部未能对齐。")
+        val draft = verifyAsDraft || tracks.any { track -> track.bars.any { it.draftMarker != null } }
+        if (draft) for (track in tracks) for (bar in track.bars) {
+            pdfRequire(pdfBeatsFit(bar.beats, bar.meter), "${track.name} 第 ${bar.number} 小节的时值与拍号不符，请检查草稿。")
+        }
+        val bytes = try { writeScore(title, bpm, tracks, draft) }
+        catch (_: alphaTab.AlphaTabError) {
+            throw PdfConversionException("无法写入这段 GP，请检查所选声部的指法或尝试缩小小节范围。")
+        }
+        // Release the constructed alphaTab model before opening a second copy for verification.
+        if (draft) verifyDraft(bytes, tracks)
+        return bytes
+    }
+
+    private fun writeScore(title: String, bpm: Int, tracks: List<PdfTabTrack>, draft: Boolean): ByteArray {
         val score = Score().apply { this.title = title }
+        val master = tracks.first().bars
         for ((index, measure) in master.withIndex()) {
             score.addMasterBar(MasterBar().apply {
                 timeSignatureNumerator = measure.meter.beats.toDouble()
@@ -49,12 +66,38 @@ internal object PdfTabGp {
                 if (tempo != null) tempoAutomations.push(Automation.buildTempoAutomation(false, 0.0, tempo.toDouble(), 2.0))
             })
         }
-        tracks.forEachIndexed { index, source -> addTrack(score, index, source) }
+        tracks.forEachIndexed { index, source -> addTrack(score, index, source, draft) }
         score.finish(Settings())
         return ScoreExport.guitarProBytes(score)
     }
 
-    private fun addTrack(score: Score, index: Int, source: PdfTabTrack) {
+    private fun verifyDraft(bytes: ByteArray, tracks: List<PdfTabTrack>) {
+        checkCancelled()
+        val restored = try {
+            ScoreLoader.loadScoreFromBytes(Uint8Array(bytes.asUByteArray()), Settings())
+        } catch (e: Throwable) {
+            if (e is InterruptedException || e !is Exception && e !is alphaTab.AlphaTabError) throw e
+            throw PdfConversionException("无法重新打开生成的 GP 草稿，请尝试缩小导出范围。")
+        }
+        pdfRequire(restored.tracks.length.toInt() == tracks.size &&
+            restored.masterBars.length.toInt() == tracks.first().bars.size, "GP 草稿回读后声部或小节数量发生变化。")
+        for ((index, track) in tracks.withIndex()) {
+            val staff = restored.tracks[index].staves.singleOrNull()
+            pdfRequire(staff != null && staff.bars.length.toInt() == track.bars.size, "${track.name} 回读后谱表不完整。")
+            for ((position, bar) in track.bars.withIndex()) {
+                checkCancelled()
+                val master = restored.masterBars[position]
+                val voice = staff!!.bars[position].voices.singleOrNull()
+                pdfRequire(master.timeSignatureNumerator == bar.meter.beats.toDouble() &&
+                    master.timeSignatureDenominator == bar.meter.unit.toDouble() && voice != null &&
+                    voice.beats.sumOf { it.notes.length.toInt() } == bar.beats.sumOf { it.notes.size } &&
+                    (bar.draftMarker == null || voice.beats.any { it.text == bar.draftMarker }),
+                    "${track.name} 第 ${bar.number} 小节回读后拍号、音符数量或校对标记发生变化，请核对原谱。")
+            }
+        }
+    }
+
+    private fun addTrack(score: Score, index: Int, source: PdfTabTrack, draft: Boolean) {
         val tuning = source.tuning
         pdfRequire(tuning != null && tuning.size == source.strings && tuning.all { it in 0..96 }, "请确认 ${source.name} 的调弦。")
         val track = Track().apply {
@@ -80,8 +123,14 @@ internal object PdfTabGp {
             val voice = Voice()
             staff.addBar(bar)
             bar.addVoice(voice)
+            // GP FreeText belongs to a beat, so simultaneous tracks can carry different warnings.
+            var marker = measure.draftMarker
             for (event in measure.beats) {
                 val beat = Beat().apply {
+                    if (marker != null && event.grace == null) {
+                        text = marker
+                        marker = null
+                    }
                     duration = durations.getValue(event.denominator)
                     dots = event.dots.toDouble()
                     graceType = when (event.grace) {
@@ -110,7 +159,7 @@ internal object PdfTabGp {
                         fret = fretted.fret.toDouble()
                         isDead = fretted.dead
                         isPalmMute = fretted.palmMute
-                        isTieDestination = fretted.tied && previous[fretted.string] == fretted.fret
+                        isTieDestination = fretted.tied && (!draft || !fretted.dead) && previous[fretted.string] == fretted.fret
                         isGhost = fretted.ghost
                         slideInType = when (fretted.slideIn) {
                             PdfSlideIn.BELOW -> SlideInType.IntoFromBelow
@@ -149,7 +198,9 @@ internal object PdfTabGp {
                         }
                     })
                 }
-                previous = event.notes.associate { it.string to it.fret }
+                // A clipped range starts with no origin. Inserted rests must also break ties.
+                val origins = if (draft) event.notes.filterNot { it.dead } else event.notes
+                previous = origins.associate { it.string to it.fret }
             }
         }
     }

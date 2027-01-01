@@ -201,16 +201,79 @@ class PdfTabConversionTest {
     }
 
     @Test fun saveExplainsWhichMeasureNeedsCorrection() = withPdfEditor(examplePdf(includeRest = false)) { activity ->
+        tapControl(activity, "精确校对")
         waitForText(activity, "无法保存 GP · 第 1 小节待校对")
         tapSave(activity)
         assertSaveDialogContains("第 1 小节", "修正小节")
     }
 
     @Test fun saveExplainsMissingTempoAndTuningTogether() = withPdfEditor(examplePdf(includeSettings = false)) { activity ->
+        tapControl(activity, "精确校对")
         waitForText(activity, "无法保存 GP · 缺少速度")
         tapSave(activity)
         assertSaveDialogContains("设置速度", "设置调弦")
     }
+
+    @Test fun automaticDraftPreservesBarsAndMarkersWithoutChangingTheStrictReview() =
+        withPdf(examplePdf(includeRest = false)) { uri ->
+            inPdfEditor(uri) { activity ->
+                waitForText(activity, "自动修复 1")
+                assertPreviewEnabled(activity)
+                tapControl(activity, "转换报告")
+                tapDialogControl("第 1 页 · 第 1 小节", prefix = true)
+                tapDialogControl("取消")
+                val instrument = InstrumentationRegistry.getInstrumentation()
+                val resolver = activity.contentResolver
+                val output = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, "stringpage-draft-test.gp")
+                    put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+                }))
+                val filter = IntentFilter(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    addDataType("application/octet-stream")
+                }
+                val monitor = instrument.addMonitor(filter,
+                    Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(output)), true)
+                try {
+                    tapControl(activity, "保存 GP 草稿")
+                    tapDialogControl("保存草稿")
+                    waitForText(activity, "GP 文件已保存")
+                    assertEquals(1, monitor.hits)
+                    val score = load(checkNotNull(resolver.openInputStream(output)).use { it.readBytes() })
+                    assertTrue(score.title.contains("草稿"))
+                    val bars = score.tracks[0].staves[0].bars
+                    assertEquals(2.0, bars.length, 0.0)
+                    assertEquals("自动修复 · 第 1 小节", bars[0].voices[0].beats[0].text)
+                    assertTrue(bars[0].voices[0].beats.last().isRest)
+                    assertTrue(bars[1].voices[0].beats[0].text.isNullOrEmpty())
+                } finally {
+                    instrument.removeMonitor(monitor)
+                    resolver.delete(output, null, null)
+                }
+                tapControl(activity, "精确校对")
+                waitForText(activity, "无法保存 GP · 第 1 小节待校对")
+            }
+            inPdfEditor(uri) { activity ->
+                waitForText(activity, "无法保存 GP · 第 1 小节待校对")
+                tapControl(activity, "自动转换")
+                tapControl(activity, "校对第 1 小节")
+                tapDialogControl("填入草稿时值")
+                tapDialogControl("应用")
+                // Technique-only reminders can remain after a manual timing correction.
+                tapControl(activity, "精确校对")
+                assertPreviewEnabled(activity)
+            }
+        }
+
+    @Test fun automaticSettingsAreTemporaryAndDeclaredAtExport() =
+        withPdfEditor(examplePdf(includeSettings = false, includeMeter = false)) { activity ->
+            tapControl(activity, "保存 GP 草稿")
+            tapDialogControl("返回")
+            tapControl(activity, "精确校对")
+            waitForText(activity, "无法保存 GP · 缺少速度")
+            tapSave(activity)
+            assertSaveDialogContains("设置速度", "设置调弦", "确认拍号")
+        }
 
     @Test fun suggestionsResolveMissingTempoTuningAndMeterTogether() =
         withPdfEditor(examplePdf(includeSettings = false, includeMeter = false)) { activity ->

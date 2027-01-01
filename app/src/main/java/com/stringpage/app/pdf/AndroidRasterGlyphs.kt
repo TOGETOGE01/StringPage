@@ -83,16 +83,35 @@ internal object AndroidRasterGlyphs {
         return PdfRasterGlyphs(glyphs).also { cached = it }
     }
 
-    fun bitmapToInk(bitmap: Bitmap): PdfRasterImage {
+    fun bitmapToInk(bitmap: Bitmap, ignorePlayhead: Boolean = false): PdfRasterImage {
         val width = bitmap.width
         val height = bitmap.height
         val ink = ByteArray(width * height)
         val row = IntArray(width)
+        // Screen captures can contain a colored playback cursor running through both staves.
+        // Suppress only long, thin, saturated strokes and keep the black notation underneath.
+        val runs = if (ignorePlayhead) IntArray(width) else null
+        val minimum = (width / 40).coerceAtLeast(20)
+        fun colored(c: Int): Boolean {
+            val r = Color.red(c)
+            val g = Color.green(c)
+            val b = Color.blue(c)
+            return maxOf(r, g, b) - minOf(r, g, b) >= 48
+        }
         for (y in 0 until height) {
             bitmap.getPixels(row, 0, width, 0, y, width, 1)
             for ((x, color) in row.withIndex()) {
                 val brightness = (Color.red(color) * 54 + Color.green(color) * 183 + Color.blue(color) * 19) shr 8
                 ink[y * width + x] = (255 - brightness).toByte()
+                if (runs != null) {
+                    val margin = (width / 250).coerceAtLeast(3)
+                    val thin = colored(color) && x >= margin && x < width - margin &&
+                        !colored(row[x - margin]) && !colored(row[x + margin])
+                    runs[x] = if (thin) runs[x] + 1 else 0
+                    if (runs[x] == minimum) {
+                        for (yy in y - minimum + 1..y) ink[yy * width + x] = 0
+                    } else if (runs[x] > minimum) ink[y * width + x] = 0
+                }
             }
         }
         return PdfRasterImage(width, height, ink)

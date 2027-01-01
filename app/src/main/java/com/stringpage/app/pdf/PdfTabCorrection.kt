@@ -116,7 +116,8 @@ internal object PdfTabCorrection {
     fun correct(original: PdfTabBar, strings: Int, text: String): PdfTabBar {
         val beats = parseBeats(original, strings, text)
         pdfRequire(pdfBeatsFit(beats, original.meter), "音符与休止符的时值需要填满 ${original.meter} 小节。")
-        return original.copy(beats = beats, issues = emptyList(), review = emptyList(), reviewRegions = emptyList())
+        return original.copy(beats = beats, issues = emptyList(), review = emptyList(), reviewRegions = emptyList(),
+            invalidCorrection = false)
     }
 
     fun review(original: PdfTabBar, strings: Int, text: String, confirmed: Boolean): PdfTabBar {
@@ -124,6 +125,18 @@ internal object PdfTabCorrection {
         if (confirmed) return corrected
         return corrected.copy(issues = original.issues.filterNot { isPdfMeasureLengthIssue(it, original.meter) },
             review = original.review, reviewRegions = original.reviewRegions)
+    }
+
+    // Changing a meter must never discard a user's fingering in favor of the raw scan.
+    fun restore(original: PdfTabBar, strings: Int, text: String, confirmed: Boolean): PdfTabBar {
+        val beats = try { parseBeats(original, strings, text) } catch (error: PdfConversionException) {
+            return original.copy(issues = listOf("手动修改无法读取，${error.message.orEmpty()}"), invalidCorrection = true)
+        }
+        val pending = if (confirmed) emptyList() else original.issues.filterNot { isPdfMeasureLengthIssue(it, original.meter) }
+        return original.copy(beats = beats, invalidCorrection = false,
+            issues = if (pdfBeatsFit(beats, original.meter)) pending else pending + "识别出的节奏未填满 ${original.meter} 小节",
+            review = if (confirmed) emptyList() else original.review,
+            reviewRegions = if (confirmed) emptyList() else original.reviewRegions)
     }
 
     fun parseBeats(original: PdfTabBar, strings: Int, text: String): List<PdfTabBeat> {

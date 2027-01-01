@@ -14,7 +14,8 @@ internal data class PdfReviewDraft(
     val tracks: Set<Int>?,
     val tunings: Map<Int, List<Int>>,
     val corrections: Map<String, String>,
-    val confirmed: Set<String>
+    val confirmed: Set<String>,
+    val automatic: Boolean = true
 )
 
 /** Keep corrections separate from GP recovery and from different revisions of the same PDF. */
@@ -35,7 +36,8 @@ internal class PdfReviewDrafts(private val context: Context) {
                 json.optJSONArray("tracks")?.let { it.ints().toSet() },
                 tunings.keys().asSequence().associate { it.toInt() to tunings.getJSONArray(it).ints() },
                 corrections.keys().asSequence().associateWith { corrections.getString(it) },
-                json.getJSONArray("confirmed").let { list -> (0 until list.length()).map(list::getString).toSet() }
+                json.getJSONArray("confirmed").let { list -> (0 until list.length()).map(list::getString).toSet() },
+                json.optBoolean("automatic", true)
             )
         } catch (_: org.json.JSONException) { null }
     }
@@ -44,6 +46,7 @@ internal class PdfReviewDrafts(private val context: Context) {
         val json = JSONObject().apply {
             put("page", state.page)
             put("whole", state.whole)
+            put("automatic", state.automatic)
             state.range?.let { put("range", JSONArray(listOf(it.first, it.last))) }
             state.bpm?.let { put("bpm", it) }
             state.meter?.let { put("meter", JSONArray(listOf(it.beats, it.unit))) }
